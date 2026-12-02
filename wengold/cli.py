@@ -1046,20 +1046,25 @@ def cmd_learn(args) -> int:
         print(f"instances: {len(insts)}  (train {len(train_set)}, test "
               f"{len(test_set)})")
         print(f"  {insts[0].note}")
-        agent = rl.train(train_set, episodes=args.episodes, seed=args.seed)
-        print(f"\n  {'policy':<16}{'mean cost':>11}{'settled':>10}")
-        print("  " + "-" * 37)
-        rows = [("random", rl.evaluate(rl.random_policy, test_set)),
-                ("cheapest first", rl.evaluate(rl.cheapest_first, test_set)),
-                ("greedy ratio", rl.evaluate(rl.greedy_ratio, test_set)),
-                ("RL (learned)", rl.evaluate(None, test_set, agent=agent))]
+        from .learn.rl_deep import compare
+        algos = ["linear", "dqn", "ppo"] if args.algo == "all" else [args.algo]
+        rows = compare(train_set, test_set, episodes=args.episodes,
+                       seed=args.seed, algos=algos)
+        print(f"\n  {'policy':<38}{'mean cost':>11}{'settled':>10}")
+        print("  " + "-" * 59)
         for name, res in rows:
-            print(f"  {name:<16}{res['mean_cost']:>11.2f}"
+            if "error" in res:
+                print(f"  {name:<38}{'failed':>11}{'':>10}")
+                print(f"      {res['error'][:100]}")
+                continue
+            print(f"  {name:<38}{res['mean_cost']:>11.2f}"
                   f"{res['mean_settled']:>9.0%}")
-        best = max(rows, key=lambda t: (t[1]["mean_settled"], -t[1]["mean_cost"]))
+        scored = [(n, r) for n, r in rows if "error" not in r]
+        best = max(scored, key=lambda t: (t[1]["mean_settled"],
+                                          -t[1]["mean_cost"]))
         print(f"\n  best on this problem: {best[0]}")
-        if best[0] != "RL (learned)":
-            print("  The learned policy does not beat the simple heuristic here.")
+        if best[0] in ("random", "cheapest first", "greedy ratio"):
+            print("  No learned policy beats the simple heuristic here.")
             print("  Greedy-by-ratio is already near-optimal for this reward, so")
             print("  the honest recommendation is to use it, not the model.")
         return 0
@@ -1571,6 +1576,10 @@ def main(argv=None) -> int:
                         "neighbours (1 floods on a big design)")
     p.add_argument("--designs", type=int, default=16, help="designs to generate")
     p.add_argument("--episodes", type=int, default=2000)
+    p.add_argument("--algo", default="linear",
+                   choices=["linear", "dqn", "ppo", "all"],
+                   help="with --task rl: which learner to train. 'all' trains each "
+                        "and reports them side by side")
     p.add_argument("--instances", type=int, default=30)
     p.add_argument("--blocks", type=int, default=120,
                    help="blocks to build the regression dataset from")

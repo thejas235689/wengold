@@ -14,6 +14,54 @@ what the tags are for.
 
 ---
 
+## [0.69.0] — 2026-12-02
+
+### DQN and PPO join the verification-ordering learner
+
+`wengold learn rl` trained one agent: a linear action-value, Q(s,a) = w · φ(s,a).
+That generalises well from few instances but can only express a linear preference —
+it cannot learn "settle a lot, unless this is the expensive one and something cheap
+remains". Two function approximators that can, both on the repository's own
+autograd (no torch):
+
+| | mechanism | action space | status |
+| --- | --- | --- | --- |
+| linear Q-learning | tabular weights over features | discrete | existing |
+| **DQN** | MLP Q-network, replay buffer, target network | discrete | new |
+| **PPO** | clipped surrogate objective, on-policy | discrete here | new |
+
+```bash
+wengold learn rl examples/soc_verification --algo all --episodes 60
+```
+
+### The bug that made PPO inert
+
+The first PPO did not learn at all: untrained and trained scored identically. The
+cause was the policy softmax — the autograd's `softmax` normalises across
+**columns**, and the logits were an N×1 column, so it was a softmax over a single
+element and returned 1.0 for every candidate. The policy was deterministic from
+initialisation and the clip had nothing to clip. It now normalises across the
+candidate set.
+
+### What the numbers actually say
+
+Measured on held-out instances, both agents improve monotonically with training
+and both beat random at 250 episodes. **Neither beats `greedy ratio`**, which is
+already near-optimal for this reward — and the command says so instead of
+recommending its own model.
+
+A second honest finding: at 40 episodes DQN is *worse* than random (21.02 vs
+20.70). An undertrained agent is a real outcome, so the test states its budget
+rather than hiding it.
+
+**The continuous-action column is not exercised.** PPO supports continuous actions
+in general; this environment's action space is "which of these checks to run",
+which is discrete. Claiming otherwise would be a claim with no test behind it.
+
+**1237 + 17 + 8 tests passing**, 35 skipped.
+
+---
+
 ## [0.68.4] — 2026-11-24
 
 ### The package did not import
