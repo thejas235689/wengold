@@ -14,6 +14,55 @@ what the tags are for.
 
 ---
 
+## [0.71.0] — 2026-12-09
+
+### `--conjectures` — statements the corpus does not contain
+
+```bash
+wengold mathkg paper.tex --conjectures
+```
+
+```
+CONJECTURES — proposed 5, kept 5, rejected as already in the corpus 0
+  [converse] The converse holds: whatever satisfies the condition of def:zeta
+      from analytic, zeta   converses usually fail; this is a thing to test
+  [substitution] The claim of lem:analytic holds for every n in its domain
+      from analytic, n, s   quantifying is a strictly stronger claim
+
+patterns that fired on nothing: generalisation, transitivity
+These are unproven statements generated from structure, not from mathematics.
+'Not already known' means 'not in the corpus read here' — it does not mean unknown.
+```
+
+Four structural patterns — generalisation, converse, transitivity, substitution —
+each producing statements from named premises.
+
+### The constraints that make it auditable
+
+A machine that emits confident mathematical text is indistinguishable from one
+that knows mathematics, and this one does not know any. So:
+
+- **No model writes a statement.** Every conjecture comes from a named pattern
+  applied to named premises. No pattern, no premise, no output.
+- **`status` is the literal string `CONJECTURE`.** `Conjecture.__post_init__`
+  raises if anything else is passed — there is no code path that produces a
+  proved statement from a pattern.
+- **"Not already known" is scoped to the corpus.** It means "not among the N
+  statements I read", never "unknown to mathematics". Both the CLI and the
+  function docstring say so.
+- **A pattern that fires on nothing is named.** A generator returning an empty
+  list looks identical to one that found nothing interesting.
+
+### One bug found while building it
+
+`already_known` reported "the corpus has no statements" whenever the best match
+shared zero words — conflating "shares nothing with this" and "there is nothing
+to compare against". Those are different facts and are now reported differently.
+
+**1235 tests passing** in the non-GUI subset; 11 new for conjectures.
+
+---
+
 ## [0.70.0] — 2026-12-09
 
 ### `wengold mathkg` — a knowledge graph of what a paper *says*

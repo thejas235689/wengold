@@ -690,6 +690,41 @@ def cmd_mathkg(args) -> int:
               "documents contain no statements this recognises.")
         return 1
 
+    if args.conjectures:
+        from .mathconj import PATTERNS, generate_conjectures_report
+        rep = generate_conjectures_report(PATTERNS, graph)
+        print(f"\n  CONJECTURES — proposed {rep['proposed']}, "
+              f"kept {len(rep['conjectures'])}, "
+              f"rejected as already in the corpus "
+              f"{len(rep['rejected_as_known'])}")
+        print("  " + "-" * 62)
+        for c in rep["conjectures"][:12]:
+            print(f"    [{c.pattern}] {c.statement[:100]}")
+            print(f"        from {', '.join(p.split(':')[-1] for p in c.premises)}"
+                  f"   {c.note[:60]}")
+        if rep["rejected_as_known"]:
+            print(f"\n  {len(rep['rejected_as_known'])} candidate(s) already in "
+                  f"the corpus:")
+            for pat, stmt, why in rep["rejected_as_known"][:5]:
+                print(f"    [{pat}] {stmt[:70]}")
+                print(f"        {why}")
+        if rep["patterns_with_no_input"]:
+            print(f"\n  patterns that fired on nothing: "
+                  f"{', '.join(rep['patterns_with_no_input'])}")
+        print("\n  These are unproven statements generated from structure, not "
+              "from mathematics.")
+        print("  'Not already known' means 'not in the corpus read here' — it "
+              "does not mean unknown.")
+        if args.out:
+            import json as _json
+            _P(args.out).write_text(_json.dumps({
+                "conjectures": [vars(c) for c in rep["conjectures"]],
+                "proposed": rep["proposed"],
+                "rejected_as_known": rep["rejected_as_known"],
+                "per_pattern": rep["per_pattern"],
+            }, indent=2), encoding="utf-8")
+            print(f"  wrote {args.out}")
+
     if args.out:
         _P(args.out).write_text(graph.to_json(), encoding="utf-8")
         print(f"\n  wrote {args.out}")
@@ -1569,6 +1604,8 @@ def main(argv=None) -> int:
     p.add_argument("--out", default=None, help="write the graph as JSON here")
     p.add_argument("--show", action="store_true",
                    help="print the statements found")
+    p.add_argument("--conjectures", action="store_true",
+                   help="propose statements the corpus does not already contain")
     p.set_defaults(func=cmd_mathkg)
 
     p = sub.add_parser("tools", help="what is installed, and install the "
