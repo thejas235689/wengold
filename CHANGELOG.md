@@ -14,6 +14,56 @@ what the tags are for.
 
 ---
 
+## [0.70.0] — 2026-12-09
+
+### `wengold mathkg` — a knowledge graph of what a paper *says*
+
+```bash
+wengold mathkg papers/*.tex --show --out graph.json
+```
+
+Extracts definitions, theorems, lemmas, equations, citations and symbols from
+LaTeX, Markdown and PDFs, then links them: `refers_to`, `defined_by`,
+`uses_variable`, `cites`.
+
+```
+sources  1   nodes  9   edges  9
+definition 2  equation 1  lemma 1  paper 2  theorem 1  variable 2
+1 unresolved reference(s):
+  sample.tex:thm:main -> lem:missing: no label with that name in this document
+```
+
+### What it refuses to claim
+
+- **A proof environment is not a proof.** It is recorded as `proof present` — the
+  statement had a proof written down. Whether it is *correct* is a different
+  tool's job, and no API here answers it.
+- **A resolved reference is not a true result.** The graph records that §2 cites
+  Lemma 3, not that Lemma 3 holds.
+- **A page with no text layer is counted, not skipped.** A scanned page that
+  contributes nothing is reported with a number, because silence there is
+  indistinguishable from an empty paper.
+
+### Four bugs found while building it
+
+- References were extracted from the *display* text, which has `\ref` stripped
+  first — so every reference appeared resolved and `unresolved_refs` was always 0.
+- "Variables" were every word in the body, so a paper's symbols came out as
+  "the", "for", "function". Now math-mode only, filtered.
+- `var:` nodes were linked but never created — edges into nothing.
+- A 120-page PDF yielding zero nodes said nothing at all. It now says why.
+
+### On the two uploaded standards
+
+`CDC_Standard_v1.0.pdf` and `Functional_Safety_Language_Standard.pdf` both yield
+zero statements — correctly. They contain no occurrences of "Theorem", "Lemma" or
+"Definition"; they are standards, not mathematics. The command says so rather than
+returning an empty graph without comment.
+
+**1224 tests passing** in the non-GUI subset; 15 new for this module.
+
+---
+
 ## [0.69.0] — 2026-12-02
 
 ### DQN and PPO join the verification-ordering learner

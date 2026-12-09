@@ -644,6 +644,61 @@ def cmd_xezim(args) -> int:
             ToolOutcome.INCONCLUSIVE: 3, ToolOutcome.TIMEOUT: 3}[result.outcome]
 
 
+def cmd_mathkg(args) -> int:
+    """Build a knowledge graph of what a body of mathematics says.
+
+    This reports what the documents *state* and what those statements rest on. It
+    does not report that anything is true — a proof environment means a proof was
+    written down, not that it is correct.
+    """
+    from pathlib import Path as _P
+
+    from .mathkg import build_graph
+
+    graph = build_graph([_P(p) for p in args.paths])
+    s = graph.summary()
+
+    print(f"  sources  {s['sources']}   nodes  {s['nodes']}   "
+          f"edges  {s['edges']}")
+    if s["by_kind"]:
+        print("  " + "  ".join(f"{k} {v}" for k, v in sorted(s["by_kind"].items())))
+    if s["total_pages"]:
+        print(f"  pages {s['total_pages']}  "
+              f"without a text layer {s['scanned_pages']}")
+
+    if args.show and graph.nodes:
+        print()
+        for n in graph.nodes.values():
+            if n.kind == "variable":
+                continue
+            mark = " (proof present)" if n.has_proof else ""
+            print(f"    {n.kind:<11} {n.label or n.id.split(':')[-1]:<20}"
+                  f"{n.text[:50]}{mark}")
+
+    if graph.unresolved_refs:
+        print(f"\n  {len(graph.unresolved_refs)} unresolved reference(s):")
+        for src, label, why in graph.unresolved_refs[:8]:
+            print(f"    {src} -> {label}: {why}")
+
+    if graph.notes:
+        print()
+        for n in graph.notes[:8]:
+            print(f"  note: {n}")
+
+    if s["nodes"] == 0:
+        print("\n  Nothing was extracted. That is a result, not a crash: the "
+              "documents contain no statements this recognises.")
+        return 1
+
+    if args.out:
+        _P(args.out).write_text(graph.to_json(), encoding="utf-8")
+        print(f"\n  wrote {args.out}")
+
+    print("\n  A proof environment means a proof was written down. This graph "
+          "does not say any statement is true.")
+    return 0
+
+
 def cmd_tools(args) -> int:
     """Report the open-source toolchain, and install it when asked.
 
@@ -1507,6 +1562,14 @@ def main(argv=None) -> int:
     p.add_argument("--binary", default="xezim", help="Xezim executable name or path")
     p.add_argument("--log", help="also write raw simulator output to a project-relative .log")
     p.set_defaults(func=cmd_xezim)
+
+    p = sub.add_parser("mathkg", help="build a mathematical knowledge graph "
+                                      "from papers, LaTeX and PDFs")
+    p.add_argument("paths", nargs="+", help=".tex .ltx .pdf .md .txt files")
+    p.add_argument("--out", default=None, help="write the graph as JSON here")
+    p.add_argument("--show", action="store_true",
+                   help="print the statements found")
+    p.set_defaults(func=cmd_mathkg)
 
     p = sub.add_parser("tools", help="what is installed, and install the "
                                      "open-source toolchain")
