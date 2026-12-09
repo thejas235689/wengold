@@ -711,6 +711,25 @@ def cmd_mathkg(args) -> int:
         if rep["patterns_with_no_input"]:
             print(f"\n  patterns that fired on nothing: "
                   f"{', '.join(rep['patterns_with_no_input'])}")
+        if args.falsify:
+            from .mathce import (CANNOT_SEARCH, REFUTED, search_counterexamples,
+                                 summarise)
+            res = search_counterexamples(rep["conjectures"], graph)
+            sm = summarise(res)
+            print(f"\n  FALSIFICATION — checked {sm['checked']} case(s): "
+                  f"{sm[REFUTED]} refuted, "
+                  f"{sm['NO_COUNTEREXAMPLE_FOUND']} unrefuted, "
+                  f"{sm[CANNOT_SEARCH]} untestable")
+            for r in res:
+                if r.refuted:
+                    print(f"    REFUTED [{r.conjecture.pattern}] {r.witness[:80]}")
+                elif r.verdict == CANNOT_SEARCH:
+                    print(f"    UNTESTED [{r.conjecture.pattern}] {r.reason[:80]}")
+            if sm["NO_COUNTEREXAMPLE_FOUND"]:
+                print(f"\n  {sm['NO_COUNTEREXAMPLE_FOUND']} conjecture(s) survived "
+                      f"the search. 'No counterexample found' is not 'true': it "
+                      f"means not refuted by the {sm['checked']} case(s) searched.")
+
         print("\n  These are unproven statements generated from structure, not "
               "from mathematics.")
         print("  'Not already known' means 'not in the corpus read here' — it "
@@ -1606,6 +1625,8 @@ def main(argv=None) -> int:
                    help="print the statements found")
     p.add_argument("--conjectures", action="store_true",
                    help="propose statements the corpus does not already contain")
+    p.add_argument("--falsify", action="store_true",
+                   help="with --conjectures: try to refute each one")
     p.set_defaults(func=cmd_mathkg)
 
     p = sub.add_parser("tools", help="what is installed, and install the "

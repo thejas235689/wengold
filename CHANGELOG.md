@@ -14,6 +14,44 @@ what the tags are for.
 
 ---
 
+## [0.72.0] — 2026-12-09
+
+### `--falsify` — the other half of conjecture generation
+
+A conjecture generator with no falsifier is a text generator. `--conjectures
+--falsify` now tries to refute every statement it just proposed.
+
+```
+FALSIFICATION — checked 13 case(s): 3 refuted, 2 unrefuted, 0 untestable
+  REFUTED [converse] lem:analytic -> def:zeta exists, but the reverse does not;
+                     3 of 3 edges are one-directional
+
+2 conjecture(s) survived the search. 'No counterexample found' is not 'true':
+it means not refuted by the 13 case(s) searched.
+```
+
+Three verdicts, and the third is the point:
+
+| verdict | meaning |
+| --- | --- |
+| `REFUTED` | a witness was found, and it is returned so the claim can be checked |
+| `NO_COUNTEREXAMPLE_FOUND` | the search ran, found nothing, and reports what it searched |
+| `CANNOT_SEARCH` | no checkable predicate could be derived — untested, not verified |
+
+`NO_COUNTEREXAMPLE_FOUND` is not "true" and the code says so at every level: the
+`Counterexample` carries `scope` and `checked`, a survival over zero cases is
+refused by the tests, and a pattern with no falsifier reports `CANNOT_SEARCH`
+rather than a vacuous pass. This is the same distinction as `proved` vs `unknown`
+in the formal engine.
+
+On the sample corpus every converse conjecture is refuted by the corpus itself —
+correctly, because `defined_by` is one-directional there and the witness says how
+many edges show it.
+
+**1242 tests passing** in the non-GUI subset; 7 new for falsification.
+
+---
+
 ## [0.71.0] — 2026-12-09
 
 ### `--conjectures` — statements the corpus does not contain
