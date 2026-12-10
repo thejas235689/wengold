@@ -302,6 +302,24 @@ research documents; `--conjectures --falsify` generates structural candidate
 statements and attempts the limited falsifiers implemented for those patterns.
 Those outputs remain conjectures or bounded corpus observations, not theorems.
 
+### Bounded prime exploration
+
+Explore primes and finite prime constellations with an explicit upper bound:
+
+```bash
+wengold primepatterns 100000
+wengold primepatterns 100000 --out prime-report.json
+```
+
+The report includes the prime count, consecutive-prime gap histogram, maximum
+observed gap and pairs, twin/cousin/sexy prime pairs, Sophie Germain primes and
+safe primes. For Sophie Germain results, both p and 2p+1 must be within the
+requested limit. The implementation uses a standard sieve and enforces a
+5,000,000 upper-bound safety cap.
+
+These are finite computational observations only. The output explicitly does
+not claim an infinite prime-distribution theorem or prove any prime conjecture.
+
 ## Machine learning, and what it is worth
 
 `wengold learn` ships five methods over the graph: clustering, supervised triage,
