@@ -302,6 +302,25 @@ research documents; `--conjectures --falsify` generates structural candidate
 statements and attempts the limited falsifiers implemented for those patterns.
 Those outputs remain conjectures or bounded corpus observations, not theorems.
 
+### Elliptic curves over finite fields
+
+Explore a nonsingular short Weierstrass curve over a small prime field:
+
+```bash
+wengold ellipticff 101 2 3
+wengold ellipticff 101 2 3 --sample-points 12 --out curve-report.json
+```
+
+The module implements exact point addition, point negation, double-and-add
+scalar multiplication, enumeration of affine points, group-order counting
+(including the point at infinity), and sample point-order calculations. It
+checks the nonzero-discriminant condition and reports the integer Hasse interval.
+The field modulus is prime and bounded by a 10,000 safety cap.
+
+This computes E(F_p), not E(Q). It does not determine all rational points,
+Mordell-Weil rank, generators over Q, or prove a statement about rational
+solutions. The output labels this finite-field scope explicitly.
+
 ### Bounded prime exploration
 
 Explore primes and finite prime constellations with an explicit upper bound:
