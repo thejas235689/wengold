@@ -674,6 +674,32 @@ def cmd_mathdiscover(args) -> int:
     return 0
 
 
+def cmd_ellipticff(args) -> int:
+    """Explore a short Weierstrass curve over a bounded prime field."""
+    from .ellipticff import analyse_elliptic_curve
+
+    try:
+        report = analyse_elliptic_curve(
+            args.p, args.a, args.b, sample_points=args.sample_points)
+    except (ValueError, TypeError) as exc:
+        print(f"  ellipticff: {exc}")
+        return 2
+
+    curve = report["curve"]
+    print(f"  E(F_{args.p}): y^2 = x^3 + {curve['a']}*x + {curve['b']}")
+    print(f"  affine points: {report['affine_point_count']}")
+    print(f"  group order (including infinity): "
+          f"{report['group_order_including_infinity']}")
+    print(f"  integer Hasse interval: {report['hasse_integer_interval']}")
+    print(f"  status: {report['status']}")
+    if args.out:
+        out = Path(args.out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(report, indent=2), encoding="utf-8")
+        print(f"  wrote {out}")
+    return 0
+
+
 def cmd_primepatterns(args) -> int:
     """Explore primes and prime gaps within an explicit finite bound."""
     from .primepatterns import analyse_primes
@@ -1681,6 +1707,16 @@ def main(argv=None) -> int:
                    help="maximum polynomial degree to search (default: 5)")
     p.add_argument("--out", help="write the auditable JSON report")
     p.set_defaults(func=cmd_mathdiscover)
+
+    p = sub.add_parser("ellipticff",
+                       help="count points and explore group arithmetic over a prime field")
+    p.add_argument("p", type=int, help="prime field modulus (maximum 10,000)")
+    p.add_argument("a", type=int, help="coefficient a in y^2 = x^3 + ax + b")
+    p.add_argument("b", type=int, help="coefficient b in y^2 = x^3 + ax + b")
+    p.add_argument("--sample-points", type=int, default=8,
+                   help="number of initial points whose group orders are computed")
+    p.add_argument("--out", help="write the auditable JSON report")
+    p.set_defaults(func=cmd_ellipticff)
 
     p = sub.add_parser("primepatterns",
                        help="analyse primes, prime gaps and finite constellations")
