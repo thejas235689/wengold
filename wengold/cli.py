@@ -726,6 +726,38 @@ def cmd_primepatterns(args) -> int:
     return 0
 
 
+
+def cmd_groebner(args) -> int:
+    """Compute a bounded Groebner basis over a prime field."""
+    from .groebner import groebner_basis
+    try:
+        names = [name.strip() for name in args.variables.split(",") if name.strip()]
+        raw = json.loads(Path(args.input).read_text(encoding="utf-8"))
+        # Canonical JSON representation: each polynomial is a list of terms.
+        generators = []
+        for polynomial in raw:
+            if not isinstance(polynomial, list):
+                raise ValueError("each polynomial must be a list of sparse terms")
+            generators.append({
+                tuple(term["exponents"]): term["coefficient"] for term in polynomial
+            })
+        report = groebner_basis(generators, names, args.modulus,
+                                max_terms=args.max_terms, max_pairs=args.max_pairs)
+    except (OSError, KeyError, json.JSONDecodeError, ValueError, TypeError) as exc:
+        print(f"  groebner: {exc}")
+        return 2
+    print(f"  field: {report['field']}  variables: {', '.join(names)}")
+    print(f"  order: {report['monomial_order']}  basis polynomials: {len(report['basis'])}")
+    print(f"  Buchberger pairs processed: {report['processed_pairs']}")
+    print(f"  status: {report['status']}")
+    if args.out:
+        out = Path(args.out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(report, indent=2), encoding="utf-8")
+        print(f"  wrote {out}")
+    return 0
+
+
 def cmd_mathkg(args) -> int:
     """Build a knowledge graph of what a body of mathematics says.
 
@@ -1724,6 +1756,16 @@ def main(argv=None) -> int:
                    help="inclusive upper bound (maximum 5,000,000)")
     p.add_argument("--out", help="write the auditable JSON report")
     p.set_defaults(func=cmd_primepatterns)
+
+    p = sub.add_parser("groebner",
+                       help="compute a sparse Groebner basis over a prime field")
+    p.add_argument("input", help="JSON list of sparse polynomial term lists")
+    p.add_argument("--variables", required=True, help="comma-separated variable order, e.g. x,y")
+    p.add_argument("--modulus", type=int, required=True, help="prime field modulus")
+    p.add_argument("--max-terms", type=int, default=20000)
+    p.add_argument("--max-pairs", type=int, default=20000)
+    p.add_argument("--out", help="write the auditable JSON report")
+    p.set_defaults(func=cmd_groebner)
 
     p = sub.add_parser("mathkg", help="build a mathematical knowledge graph "
                                       "from papers, LaTeX and PDFs")
