@@ -1060,3 +1060,29 @@ Dual-licensed under either of
 
 at your option. Contributions are accepted under the same terms unless you state
 otherwise.
+
+
+## Exact algebra: finite-field Gröbner bases
+
+WENGOLD includes a bounded Buchberger implementation for sparse multivariate
+polynomials over a prime field. It uses lexicographic monomial order and exact
+modular arithmetic. Input is JSON: each polynomial is a list of terms with an
+exponent vector and integer coefficient; exponent positions follow
+`--variables`.
+
+Example input (`ideal.json`):
+```json
+[
+  [{"exponents": [1, 0], "coefficient": 1},
+   {"exponents": [0, 1], "coefficient": 1}],
+  [{"exponents": [0, 2], "coefficient": 1},
+   {"exponents": [0, 0], "coefficient": -1}]
+]
+```
+
+`wengold groebner ideal.json --variables x,y --modulus 5 --out basis.json`
+
+The implementation is exact for the specified prime field and order, but
+resource-limited. It is not a rational/integer-ideal solver, a proof about
+geometry over other fields, or a substitute for a mature CAS. Cross-check
+research results against SageMath, Singular or Macaulay2 before relying on them.
