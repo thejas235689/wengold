@@ -30,6 +30,8 @@ def _validate_curve(p: int, a: int, b: int,
         raise ValueError(f"field size exceeds safety cap ({max_field:,})")
     if not _is_prime(p):
         raise ValueError("field modulus p must be prime")
+    if p <= 3:
+        raise ValueError("short Weierstrass form requires characteristic greater than 3")
     a %= p
     b %= p
     if (4 * pow(a, 3, p) + 27 * pow(b, 2, p)) % p == 0:
