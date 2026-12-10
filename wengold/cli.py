@@ -644,6 +644,144 @@ def cmd_xezim(args) -> int:
             ToolOutcome.INCONCLUSIVE: 3, ToolOutcome.TIMEOUT: 3}[result.outcome]
 
 
+def cmd_mathdiscover(args) -> int:
+    """Find exact low-degree polynomial patterns with held-out validation."""
+    import json as _json
+    from .mathdiscover import analyse_sequence
+
+    try:
+        values = [int(item.strip()) for item in args.values.split(",")
+                  if item.strip()]
+        report = analyse_sequence(values, max_degree=args.max_degree)
+    except (ValueError, TypeError) as exc:
+        print(f"  mathdiscover: {exc}")
+        return 2
+
+    print(f"  status: {report['status']}")
+    print(f"  terms: {len(values)}  max degree searched: {args.max_degree}")
+    for candidate in report["candidates"]:
+        print(f"  degree {candidate['degree']}: {candidate['formula']}")
+        print(f"  held-out validation: "
+              f"{candidate['validation_predictions']} == "
+              f"{candidate['validation_actuals']}")
+    if not report["candidates"]:
+        print("  no exact candidate found in the searched polynomial family")
+    print("  limitation: a finite sequence match is not an infinite-sequence proof")
+    if args.out:
+        from pathlib import Path as _Path
+        _Path(args.out).write_text(_json.dumps(report, indent=2), encoding="utf-8")
+        print(f"  wrote {args.out}")
+    return 0
+
+
+def cmd_ellipticff(args) -> int:
+    """Explore a short Weierstrass curve over a bounded prime field."""
+    from .ellipticff import analyse_elliptic_curve
+
+    try:
+        report = analyse_elliptic_curve(
+            args.p, args.a, args.b, sample_points=args.sample_points)
+    except (ValueError, TypeError) as exc:
+        print(f"  ellipticff: {exc}")
+        return 2
+
+    curve = report["curve"]
+    print(f"  E(F_{args.p}): y^2 = x^3 + {curve['a']}*x + {curve['b']}")
+    print(f"  affine points: {report['affine_point_count']}")
+    print(f"  group order (including infinity): "
+          f"{report['group_order_including_infinity']}")
+    print(f"  integer Hasse interval: {report['hasse_integer_interval']}")
+    print(f"  status: {report['status']}")
+    if args.out:
+        out = Path(args.out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(report, indent=2), encoding="utf-8")
+        print(f"  wrote {out}")
+    return 0
+
+
+def cmd_primepatterns(args) -> int:
+    """Explore primes and prime gaps within an explicit finite bound."""
+    from .primepatterns import analyse_primes
+
+    try:
+        report = analyse_primes(args.limit)
+    except (ValueError, TypeError) as exc:
+        print(f"  primepatterns: {exc}")
+        return 2
+
+    print(f"  primes <= {args.limit:,}: {report['prime_count']:,}")
+    print(f"  maximum observed consecutive-prime gap: "
+          f"{report['prime_gaps']['maximum_observed_gap']}")
+    print(f"  twin-prime pairs: "
+          f"{len(report['constellations']['twin_prime_pairs']):,}")
+    print(f"  Sophie Germain primes (both p and 2p+1 <= limit): "
+          f"{len(report['constellations']['sophie_germain_primes']):,}")
+    print(f"  status: {report['status']}")
+    if args.out:
+        out = Path(args.out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(report, indent=2), encoding="utf-8")
+        print(f"  wrote {out}")
+    return 0
+
+
+
+def cmd_groebner(args) -> int:
+    """Compute a bounded Groebner basis over a prime field."""
+    from .groebner import groebner_basis
+    try:
+        names = [name.strip() for name in args.variables.split(",") if name.strip()]
+        raw = json.loads(Path(args.input).read_text(encoding="utf-8"))
+        # Canonical JSON representation: each polynomial is a list of terms.
+        generators = []
+        for polynomial in raw:
+            if not isinstance(polynomial, list):
+                raise ValueError("each polynomial must be a list of sparse terms")
+            generators.append({
+                tuple(term["exponents"]): term["coefficient"] for term in polynomial
+            })
+        report = groebner_basis(generators, names, args.modulus,
+                                max_terms=args.max_terms, max_pairs=args.max_pairs)
+    except (OSError, KeyError, json.JSONDecodeError, ValueError, TypeError) as exc:
+        print(f"  groebner: {exc}")
+        return 2
+    print(f"  field: {report['field']}  variables: {', '.join(names)}")
+    print(f"  order: {report['monomial_order']}  basis polynomials: {len(report['basis'])}")
+    print(f"  Buchberger pairs processed: {report['processed_pairs']}")
+    print(f"  status: {report['status']}")
+    if args.out:
+        out = Path(args.out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(report, indent=2), encoding="utf-8")
+        print(f"  wrote {out}")
+    return 0
+
+
+
+def cmd_lean_check(args) -> int:
+    """Check a user-authored Lean 4 source file with Lean or Lake."""
+    from .lean_bridge import check_lean_file
+    try:
+        report = check_lean_file(
+            args.file, project_root=args.project_root, timeout=args.timeout)
+    except (OSError, UnicodeError, ValueError, TypeError) as exc:
+        print(f"  lean-check: {exc}")
+        return 2
+    print(f"  status: {report['status']}")
+    print(f"  accepted: {report['accepted']}  sorry present: {report['has_sorry']}")
+    if report.get("stdout"):
+        print(report["stdout"].rstrip())
+    if report.get("stderr"):
+        print(report["stderr"].rstrip())
+    if args.out:
+        out = Path(args.out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(report, indent=2), encoding="utf-8")
+        print(f"  wrote {out}")
+    return 0 if report["accepted"] and not report["has_sorry"] else 1
+
+
 def cmd_mathkg(args) -> int:
     """Build a knowledge graph of what a body of mathematics says.
 
@@ -1616,6 +1754,50 @@ def main(argv=None) -> int:
     p.add_argument("--binary", default="xezim", help="Xezim executable name or path")
     p.add_argument("--log", help="also write raw simulator output to a project-relative .log")
     p.set_defaults(func=cmd_xezim)
+
+    p = sub.add_parser("mathdiscover",
+                       help="discover exact polynomial patterns in integer sequences")
+    p.add_argument("values",
+                   help="comma-separated integer sequence, e.g. 1,4,9,16,25,36")
+    p.add_argument("--max-degree", type=int, default=5,
+                   help="maximum polynomial degree to search (default: 5)")
+    p.add_argument("--out", help="write the auditable JSON report")
+    p.set_defaults(func=cmd_mathdiscover)
+
+    p = sub.add_parser("ellipticff",
+                       help="count points and explore group arithmetic over a prime field")
+    p.add_argument("p", type=int, help="prime field modulus (maximum 10,000)")
+    p.add_argument("a", type=int, help="coefficient a in y^2 = x^3 + ax + b")
+    p.add_argument("b", type=int, help="coefficient b in y^2 = x^3 + ax + b")
+    p.add_argument("--sample-points", type=int, default=8,
+                   help="number of initial points whose group orders are computed")
+    p.add_argument("--out", help="write the auditable JSON report")
+    p.set_defaults(func=cmd_ellipticff)
+
+    p = sub.add_parser("primepatterns",
+                       help="analyse primes, prime gaps and finite constellations")
+    p.add_argument("limit", type=int,
+                   help="inclusive upper bound (maximum 5,000,000)")
+    p.add_argument("--out", help="write the auditable JSON report")
+    p.set_defaults(func=cmd_primepatterns)
+
+    p = sub.add_parser("groebner",
+                       help="compute a sparse Groebner basis over a prime field")
+    p.add_argument("input", help="JSON list of sparse polynomial term lists")
+    p.add_argument("--variables", required=True, help="comma-separated variable order, e.g. x,y")
+    p.add_argument("--modulus", type=int, required=True, help="prime field modulus")
+    p.add_argument("--max-terms", type=int, default=20000)
+    p.add_argument("--max-pairs", type=int, default=20000)
+    p.add_argument("--out", help="write the auditable JSON report")
+    p.set_defaults(func=cmd_groebner)
+
+    p = sub.add_parser("lean-check",
+                       help="check a Lean 4 proof file using Lean or a Lake project")
+    p.add_argument("file", help="user-authored .lean file")
+    p.add_argument("--project-root", help="run through 'lake env lean' in this project")
+    p.add_argument("--timeout", type=int, default=60, help="compiler timeout in seconds")
+    p.add_argument("--out", help="write the compiler result and audit flags as JSON")
+    p.set_defaults(func=cmd_lean_check)
 
     p = sub.add_parser("mathkg", help="build a mathematical knowledge graph "
                                       "from papers, LaTeX and PDFs")
