@@ -45,6 +45,11 @@ def test_rejects_composite_field_modulus():
         analyse_elliptic_curve(9, 1, 1)
 
 
+def test_rejects_characteristic_two_or_three():
+    with pytest.raises(ValueError, match="characteristic greater than 3"):
+        analyse_elliptic_curve(3, 1, 1)
+
+
 def test_rejects_singular_curve():
     with pytest.raises(ValueError, match="singular"):
         analyse_elliptic_curve(5, 0, 0)
