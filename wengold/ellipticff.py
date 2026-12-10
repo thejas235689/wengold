@@ -118,7 +118,7 @@ def analyse_elliptic_curve(p: int, a: int, b: int,
         "discriminant_nonzero": True,
         "affine_point_count": len(points),
         "group_order_including_infinity": group_order,
-        "hasse_interval": [p + 1 - 2 * isqrt(p), p + 1 + 2 * isqrt(p)],
+        "hasse_integer_interval": [p + 1 - isqrt(4 * p), p + 1 + isqrt(4 * p)],
         "sample_point_orders": samples,
         "status": "EXACT_FINITE_FIELD_COMPUTATION_NOT_RATIONAL_POINT_PROOF",
         "limitations": [
