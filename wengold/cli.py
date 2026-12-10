@@ -674,6 +674,32 @@ def cmd_mathdiscover(args) -> int:
     return 0
 
 
+def cmd_primepatterns(args) -> int:
+    """Explore primes and prime gaps within an explicit finite bound."""
+    from .primepatterns import analyse_primes
+
+    try:
+        report = analyse_primes(args.limit)
+    except (ValueError, TypeError) as exc:
+        print(f"  primepatterns: {exc}")
+        return 2
+
+    print(f"  primes <= {args.limit:,}: {report['prime_count']:,}")
+    print(f"  maximum observed consecutive-prime gap: "
+          f"{report['prime_gaps']['maximum_observed_gap']}")
+    print(f"  twin-prime pairs: "
+          f"{len(report['constellations']['twin_prime_pairs']):,}")
+    print(f"  Sophie Germain primes (both p and 2p+1 <= limit): "
+          f"{len(report['constellations']['sophie_germain_primes']):,}")
+    print(f"  status: {report['status']}")
+    if args.out:
+        out = Path(args.out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(report, indent=2), encoding="utf-8")
+        print(f"  wrote {out}")
+    return 0
+
+
 def cmd_mathkg(args) -> int:
     """Build a knowledge graph of what a body of mathematics says.
 
@@ -1655,6 +1681,13 @@ def main(argv=None) -> int:
                    help="maximum polynomial degree to search (default: 5)")
     p.add_argument("--out", help="write the auditable JSON report")
     p.set_defaults(func=cmd_mathdiscover)
+
+    p = sub.add_parser("primepatterns",
+                       help="analyse primes, prime gaps and finite constellations")
+    p.add_argument("limit", type=int,
+                   help="inclusive upper bound (maximum 5,000,000)")
+    p.add_argument("--out", help="write the auditable JSON report")
+    p.set_defaults(func=cmd_primepatterns)
 
     p = sub.add_parser("mathkg", help="build a mathematical knowledge graph "
                                       "from papers, LaTeX and PDFs")
