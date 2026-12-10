@@ -758,6 +758,30 @@ def cmd_groebner(args) -> int:
     return 0
 
 
+
+def cmd_lean_check(args) -> int:
+    """Check a user-authored Lean 4 source file with Lean or Lake."""
+    from .lean_bridge import check_lean_file
+    try:
+        report = check_lean_file(
+            args.file, project_root=args.project_root, timeout=args.timeout)
+    except (OSError, UnicodeError, ValueError, TypeError) as exc:
+        print(f"  lean-check: {exc}")
+        return 2
+    print(f"  status: {report['status']}")
+    print(f"  accepted: {report['accepted']}  sorry present: {report['has_sorry']}")
+    if report.get("stdout"):
+        print(report["stdout"].rstrip())
+    if report.get("stderr"):
+        print(report["stderr"].rstrip())
+    if args.out:
+        out = Path(args.out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(report, indent=2), encoding="utf-8")
+        print(f"  wrote {out}")
+    return 0 if report["accepted"] and not report["has_sorry"] else 1
+
+
 def cmd_mathkg(args) -> int:
     """Build a knowledge graph of what a body of mathematics says.
 
@@ -1766,6 +1790,14 @@ def main(argv=None) -> int:
     p.add_argument("--max-pairs", type=int, default=20000)
     p.add_argument("--out", help="write the auditable JSON report")
     p.set_defaults(func=cmd_groebner)
+
+    p = sub.add_parser("lean-check",
+                       help="check a Lean 4 proof file using Lean or a Lake project")
+    p.add_argument("file", help="user-authored .lean file")
+    p.add_argument("--project-root", help="run through 'lake env lean' in this project")
+    p.add_argument("--timeout", type=int, default=60, help="compiler timeout in seconds")
+    p.add_argument("--out", help="write the compiler result and audit flags as JSON")
+    p.set_defaults(func=cmd_lean_check)
 
     p = sub.add_parser("mathkg", help="build a mathematical knowledge graph "
                                       "from papers, LaTeX and PDFs")
