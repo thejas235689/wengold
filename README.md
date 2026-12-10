@@ -1086,3 +1086,35 @@ The implementation is exact for the specified prime field and order, but
 resource-limited. It is not a rational/integer-ideal solver, a proof about
 geometry over other fields, or a substitute for a mature CAS. Cross-check
 research results against SageMath, Singular or Macaulay2 before relying on them.
+
+
+## Lean 4 proof-checking bridge
+
+WENGOLD can invoke an installed Lean 4 compiler to check a user-authored proof
+file. This is deliberately a proof-checking bridge, not an LLM proof generator.
+It captures compiler output, enforces a timeout and source-size limit, and
+flags the Lean token `sorry` outside comments and strings.
+
+Check a standalone Lean file:
+
+```bash
+wengold lean-check Proof.lean --out proof-check.json
+```
+
+For a Mathlib or other Lake-managed project:
+
+```bash
+wengold lean-check Proof.lean --project-root /path/to/lean-project
+```
+
+Install Lean 4 and Lake using the official Lean installation instructions;
+for Mathlib projects, initialize dependencies with Lake in that project first.
+The result distinguishes missing tools, timeout, compiler rejection,
+compiler acceptance with `sorry`, and compiler acceptance without a detected
+`sorry` token.
+
+**Trust boundary:** compiler acceptance is not a full dependency audit.
+User-declared axioms, imported modules and the theorem's intended meaning still
+require review. The lexical `sorry` scan is a guardrail, not a substitute for
+Lean's proof-term and axiom inspection. No model-generated theorem is silently
+marked verified.
