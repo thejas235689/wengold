@@ -644,6 +644,36 @@ def cmd_xezim(args) -> int:
             ToolOutcome.INCONCLUSIVE: 3, ToolOutcome.TIMEOUT: 3}[result.outcome]
 
 
+def cmd_mathdiscover(args) -> int:
+    """Find exact low-degree polynomial patterns with held-out validation."""
+    import json as _json
+    from .mathdiscover import analyse_sequence
+
+    try:
+        values = [int(item.strip()) for item in args.values.split(",")
+                  if item.strip()]
+        report = analyse_sequence(values, max_degree=args.max_degree)
+    except (ValueError, TypeError) as exc:
+        print(f"  mathdiscover: {exc}")
+        return 2
+
+    print(f"  status: {report['status']}")
+    print(f"  terms: {len(values)}  max degree searched: {args.max_degree}")
+    for candidate in report["candidates"]:
+        print(f"  degree {candidate['degree']}: {candidate['formula']}")
+        print(f"  held-out validation: "
+              f"{candidate['validation_predictions']} == "
+              f"{candidate['validation_actuals']}")
+    if not report["candidates"]:
+        print("  no exact candidate found in the searched polynomial family")
+    print("  limitation: a finite sequence match is not an infinite-sequence proof")
+    if args.out:
+        from pathlib import Path as _Path
+        _Path(args.out).write_text(_json.dumps(report, indent=2), encoding="utf-8")
+        print(f"  wrote {args.out}")
+    return 0
+
+
 def cmd_mathkg(args) -> int:
     """Build a knowledge graph of what a body of mathematics says.
 
@@ -1616,6 +1646,15 @@ def main(argv=None) -> int:
     p.add_argument("--binary", default="xezim", help="Xezim executable name or path")
     p.add_argument("--log", help="also write raw simulator output to a project-relative .log")
     p.set_defaults(func=cmd_xezim)
+
+    p = sub.add_parser("mathdiscover",
+                       help="discover exact polynomial patterns in integer sequences")
+    p.add_argument("values",
+                   help="comma-separated integer sequence, e.g. 1,4,9,16,25,36")
+    p.add_argument("--max-degree", type=int, default=5,
+                   help="maximum polynomial degree to search (default: 5)")
+    p.add_argument("--out", help="write the auditable JSON report")
+    p.set_defaults(func=cmd_mathdiscover)
 
     p = sub.add_parser("mathkg", help="build a mathematical knowledge graph "
                                       "from papers, LaTeX and PDFs")
