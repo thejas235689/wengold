@@ -13,7 +13,7 @@ def test_counts_points_on_small_curve_over_five():
     assert report["affine_point_count"] == 5
     assert report["group_order_including_infinity"] == 6
     assert report["discriminant_nonzero"] is True
-    assert report["hasse_integer_interval"][0] <= 6 <= report["hasse_interval"][1]
+    assert report["hasse_integer_interval"][0] <= 6 <= report["hasse_integer_interval"][1]
 
 
 def test_point_addition_identity_inverse_and_doubling():
