@@ -276,6 +276,32 @@ and a multi-bit bus is told not to be given one. Applying the suggestion turns t
 failing check into a passing one. When no check ran, it produces nothing rather
 than a generic list.
 
+## Mathematical pattern discovery
+
+WENGOLD includes a bounded, exact integer-sequence discovery command:
+
+```bash
+wengold mathdiscover 1,4,9,16,25,36
+```
+
+It fits Newton forward-difference polynomials using rational arithmetic. For each
+candidate degree, the first degree-plus-one terms are the training prefix and at
+least two later terms are held out. A candidate is returned only when every
+held-out term matches exactly. The report records the degree, Newton coefficients,
+formula, validation terms and search limits.
+
+The verdict is deliberately `PATTERN_MATCH_NOT_PROOF`. A finite sequence can be
+matched by many different functions, and agreement on a finite prefix does not
+prove an infinite identity. This command searches only equally spaced,
+integer-indexed polynomial patterns; it is not a prime-pattern detector, a
+general conjecture prover or a Lean proof. Use `--out report.json` to preserve
+the auditable result.
+
+The separate `wengold mathkg` command extracts statements and references from
+research documents; `--conjectures --falsify` generates structural candidate
+statements and attempts the limited falsifiers implemented for those patterns.
+Those outputs remain conjectures or bounded corpus observations, not theorems.
+
 ## Machine learning, and what it is worth
 
 `wengold learn` ships five methods over the graph: clustering, supervised triage,
