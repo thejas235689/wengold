@@ -9,26 +9,27 @@ def _manifest(root: Path):
     (root / "evidence.log").write_text("evidence\n", encoding="utf-8")
     rows = []
     for gate, policy in GATES.items():
-        artifact_type = sorted(policy["artifact_types"])[0]
-        rows.append({
-            "gate": gate,
-            "artifact_id": gate + "-001",
-            "artifact_type": artifact_type,
-            "path": "artifact.md",
-            "requirement_ids": ["AXI-REQ-001"],
-            "rtl_refs": [{
-                "file": "rtl.sv", "line_start": 2, "line_end": 2,
-                "signals": ["valid"],
-            }],
-            "implementation": {
-                "file": "artifact.md", "line_start": 1, "line_end": 2,
-            },
-            "evidence": [
-                {"kind": kind, "path": "evidence.log", "result": "passed"}
-                for kind in policy["evidence"]
-            ],
-            "limitations": ["AXI reset stress remains to be run"],
-        })
+        types = sorted(policy.get("required_artifact_types", {sorted(policy["artifact_types"])[0]}))
+        for artifact_type in types:
+            rows.append({
+                "gate": gate,
+                "artifact_id": gate + "-" + artifact_type,
+                "artifact_type": artifact_type,
+                "path": "artifact.md",
+                "requirement_ids": ["AXI-REQ-001"],
+                "rtl_refs": [{
+                    "file": "rtl.sv", "line_start": 2, "line_end": 2,
+                    "signals": ["valid"],
+                }],
+                "implementation": {
+                    "file": "artifact.md", "line_start": 1, "line_end": 2,
+                },
+                "evidence": [
+                    {"kind": kind, "path": "evidence.log", "result": "passed"}
+                    for kind in policy["evidence"]
+                ],
+                "limitations": ["AXI reset stress remains to be run"],
+            })
     return {"project": "axi4-nic-fabric", "artifacts": rows}
 
 
@@ -57,18 +58,30 @@ def test_missing_evidence_blocks_only_its_gate(tmp_path):
     assert report["gates"]["rate-testplan"]["status"] == "READY_FOR_RATING"
 
 
+def test_missing_monitor_artifact_blocks_driver_monitor_gate(tmp_path):
+    manifest = _manifest(tmp_path)
+    manifest["artifacts"] = [
+        a for a in manifest["artifacts"]
+        if not (a["gate"] == "rate-monitors-and-drivers" and a["artifact_type"] == "monitor")
+    ]
+    report = evaluate_quality_gates(manifest, tmp_path)
+    assert report["gates"]["rate-monitors-and-drivers"]["status"] == "BLOCKED"
+    assert any("missing required artifact types: monitor" in issue
+               for issue in report["gates"]["rate-monitors-and-drivers"]["issues"])
+
+
 def test_path_traversal_is_rejected(tmp_path):
     manifest = _manifest(tmp_path)
-    manifest["artifacts"][0]["implementation"]["file"] = "../outside.md"
+    next(a for a in manifest["artifacts"] if a["gate"] == "rate-testplan")["implementation"]["file"] = "../outside.md"
     report = evaluate_quality_gates(manifest, tmp_path)
     assert report["gates"]["rate-testplan"]["status"] == "BLOCKED"
     assert any("escapes project root" in issue
                for issue in report["gates"]["rate-testplan"]["issues"])
 
 
-def test_failed_evidence_is_visible_but_not_misreported_as_missing(tmp_path):
+def test_failed_evidence_is_visible_but_does_not_disappear(tmp_path):
     manifest = _manifest(tmp_path)
     next(a for a in manifest["artifacts"] if a["gate"] == "rate-sva")["evidence"][0]["result"] = "failed"
     report = evaluate_quality_gates(manifest, tmp_path)
-    # Gate readiness is evidence completeness, not a technical pass.
+    # Readiness means inspectable evidence, not a technical pass.
     assert report["gates"]["rate-sva"]["status"] == "READY_FOR_RATING"
