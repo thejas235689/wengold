@@ -25,7 +25,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
-      XEZIM_REV: df09d68bfb3fd1c525937bd97b30dcd6ec328d7e
+      XEZIM_TAG: 0.11.7
       XEZIM_RUST: 1.100.0
       CARGO_BUILD_JOBS: "2"
     steps:
@@ -40,16 +40,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang llvm
           rustup toolchain install "$XEZIM_RUST" --profile minimal
-      - name: Build Xezim 0.11.6 from pinned source
+      - name: Build Xezim 0.11.7 from tagged source
         run: |
           xezim_src="$RUNNER_TEMP/xezim-src"
           git init "$xezim_src"
-          git -C "$xezim_src" fetch --no-tags --depth 1 https://github.com/aionhw/xezim.git "$XEZIM_REV"
+          git -C "$xezim_src" fetch --no-tags --depth 1 https://github.com/aionhw/xezim.git "refs/tags/$XEZIM_TAG"
           git -C "$xezim_src" checkout --detach FETCH_HEAD
-          test "$(git -C "$xezim_src" rev-parse HEAD)" = "$XEZIM_REV"
+          test "$(git -C "$xezim_src" describe --tags --exact-match HEAD)" = "$XEZIM_TAG"
           cd "$xezim_src"
           cargo "+$XEZIM_RUST" build --bin xezim
-          "$xezim_src/target/debug/xezim" -V | grep -Fx 'xezim version 0.11.6'
+          "$xezim_src/target/debug/xezim" -V | grep -Fx 'xezim version 0.11.7'
           echo "$xezim_src/target/debug" >> "$GITHUB_PATH"
       - name: Run real SoC regression and replay from relocated evidence
         env:
