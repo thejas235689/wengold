@@ -91,3 +91,20 @@ def test_symlink_escape_is_rejected(tmp_path):
     with pytest.raises(ValueError, match="escapes project root"):
         create_envelope(tmp_path, run_id="r", tool="sim", command=[],
                         outcome="passed", exit_code=0, artifacts=["linked.log"])
+
+
+
+def test_timeout_may_have_no_exit_code(tmp_path):
+    (tmp_path / "timeout.log").write_text("timeout", encoding="utf-8")
+    envelope = create_envelope(tmp_path, run_id="r", tool="sim", command=["sim"],
+                                outcome="timed_out", exit_code=None, artifacts=["timeout.log"])
+    report = verify_envelope(tmp_path, envelope)
+    assert report["ok"] is True
+    assert report["execution_succeeded"] is False
+
+
+def test_pass_requires_zero_exit_code(tmp_path):
+    (tmp_path / "run.log").write_text("error", encoding="utf-8")
+    with pytest.raises(ValueError, match="requires exit_code 0"):
+        create_envelope(tmp_path, run_id="r", tool="sim", command=["sim"],
+                        outcome="passed", exit_code=1, artifacts=["run.log"])
