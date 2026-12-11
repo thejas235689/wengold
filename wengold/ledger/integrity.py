@@ -68,8 +68,14 @@ def create_envelope(
         raise ValueError(f"unsupported execution outcome: {outcome}")
     if outcome == "not_run" and exit_code is not None:
         raise ValueError("NOT_RUN evidence cannot have an exit_code")
-    if outcome in {"passed", "failed", "timed_out", "crashed"} and exit_code is None:
+    if outcome in {"passed", "failed"} and exit_code is None:
         raise ValueError(f"{outcome} outcome requires an observed exit_code")
+    if outcome == "passed" and exit_code != 0:
+        raise ValueError("passed outcome requires exit_code 0")
+    if outcome == "failed" and exit_code == 0:
+        raise ValueError("failed outcome requires a nonzero exit_code")
+    if outcome in {"not_run", "tool_missing"} and exit_code is not None:
+        raise ValueError(f"{outcome} outcome cannot have an exit_code")
     if exit_code is not None and type(exit_code) is not int:
         raise ValueError("exit_code must be an integer or null")
     if seed is not None and type(seed) is not int:
@@ -116,6 +122,15 @@ def verify_envelope(project_root: str | Path, envelope: dict[str, Any]) -> dict[
     run = envelope.get("run")
     if not isinstance(run, dict) or run.get("outcome") not in OUTCOMES:
         return {"ok": False, "issues": ["missing or invalid run outcome"], "checked": 0}
+    outcome, exit_code = run["outcome"], run.get("exit_code")
+    if exit_code is not None and type(exit_code) is not int:
+        return {"ok": False, "issues": ["run exit_code must be an integer or null"], "checked": 0}
+    if outcome == "passed" and exit_code != 0:
+        return {"ok": False, "issues": ["passed outcome requires exit_code 0"], "checked": 0}
+    if outcome == "failed" and (exit_code is None or exit_code == 0):
+        return {"ok": False, "issues": ["failed outcome requires a nonzero exit_code"], "checked": 0}
+    if outcome in {"not_run", "tool_missing"} and exit_code is not None:
+        return {"ok": False, "issues": [f"{outcome} outcome cannot have an exit_code"], "checked": 0}
     artifacts = envelope.get("artifacts")
     if not isinstance(artifacts, list) or not artifacts:
         return {"ok": False, "issues": ["artifacts must be a non-empty array"], "checked": 0}
