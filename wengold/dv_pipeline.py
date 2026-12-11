@@ -113,13 +113,13 @@ PROMPTS = {
         "Include negative and error scenarios; do not claim tests ran."),
 }
 ARTIFACT_EVIDENCE_CONTRACT = (
-    "\\n\\nMANDATORY ARTIFACT EVIDENCE SECTIONS (include all five in the output):\\n"
-    "1. Specification requirement IDs: exact IDs; if absent, mark UNMAPPED rather than inventing.\\n"
+    "\n\nMANDATORY ARTIFACT EVIDENCE SECTIONS (include all five in the output):\n"
+    "1. Specification requirement IDs: exact IDs; if absent, mark UNMAPPED rather than inventing.\n"
     "2. RTL module and signal references: exact file path, 1-based line range and signal names; "
-    "if unavailable in supplied source excerpt, mark NEEDS_SOURCE_LOOKUP.\\n"
-    "3. Verification implementation: describe the actual generated code/plan and its file/section.\\n"
-    "4. Test or assertion evidence: cite actual evidence file/line or state NOT_RUN; never fabricate.\\n"
-    "5. Known limitations and unresolved requirements: explicit list, including assumptions.\\n"
+    "if unavailable in supplied source excerpt, mark NEEDS_SOURCE_LOOKUP.\n"
+    "3. Verification implementation: describe the actual generated code/plan and its file/section.\n"
+    "4. Test or assertion evidence: cite actual evidence file/line or state NOT_RUN; never fabricate.\n"
+    "5. Known limitations and unresolved requirements: explicit list, including assumptions.\n"
     "Keep the five sections in every generated artifact. Output remains DRAFT until reviewed and run."
 )
 SYSTEM = (
