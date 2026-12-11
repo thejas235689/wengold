@@ -11,11 +11,13 @@ from typing import Any
 GATES = {
     "rate-testplan": {"artifact_types": {"test_plan"}, "evidence": {"traceability_matrix"}},
     "rate-monitors-and-drivers": {
-        "artifact_types": {"driver", "monitor", "agent"},\n        "required_artifact_types": {"driver", "monitor"},
+        "artifact_types": {"driver", "monitor", "agent"},
+        "required_artifact_types": {"driver", "monitor"},
         "evidence": {"driver_compile", "protocol_monitor"},
     },
     "rate-scoreboard-and-predictor": {
-        "artifact_types": {"scoreboard", "predictor"},\n        "required_artifact_types": {"scoreboard", "predictor"},
+        "artifact_types": {"scoreboard", "predictor"},
+        "required_artifact_types": {"scoreboard", "predictor"},
         "evidence": {"scoreboard_simulation", "transaction_accounting"},
     },
     "rate-sva": {
