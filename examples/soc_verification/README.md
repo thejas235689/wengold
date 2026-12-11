@@ -6,7 +6,7 @@ the memory, then checks the accepted writes, readback and completion interrupt.
 The launch scenario uses fixed DMA data and addresses, a behavioral memory and
 a single clock. It is not a production DMA IP or a whole-SoC signoff flow.
 
-From the repository root, with Python 3.11+ and [Xezim 0.11.6](../../docs/XEZIM.md)
+From the repository root, with Python 3.11+ and [Xezim 0.11.7](../../docs/XEZIM.md)
 on PATH, run:
 
 ```sh
@@ -43,7 +43,7 @@ The evidence directory contains each run's exact source snapshot, including the
 modified arbiter for the DMA-first runs. The paths in the replay recipe are
 relative to the bundle, so you can move or download the whole directory.
 
-From the Wengold checkout, with Xezim 0.11.6 on PATH:
+From the Wengold checkout, with Xezim 0.11.7 on PATH:
 
 ```sh
 PYTHONPATH=. python3 examples/soc_verification/run.py \
