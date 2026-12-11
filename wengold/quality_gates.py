@@ -94,6 +94,7 @@ def evaluate_quality_gates(manifest: dict[str, Any], project_root: str | Path) -
                 errors.append(f"{label}: unsupported artifact_type")
             if not isinstance(artifact.get("artifact_id"), str) or not artifact["artifact_id"].strip():
                 errors.append(f"{label}: missing artifact_id")
+            _safe_file(root, artifact.get("path"), errors, f"{label}.artifact")
 
             reqs = artifact.get("requirement_ids")
             if not isinstance(reqs, list) or not reqs or not all(
