@@ -20,7 +20,7 @@ def test_missing_xezim_cannot_certify_preview(tmp_path):
     assert report["runs"]["dropped_write"]["checks"]["REQ-DATA"]["status"] == "not_established"
 
 
-@pytest.mark.skipif(not shutil.which("xezim"), reason="requires Xezim 0.11.6")
+@pytest.mark.skipif(not shutil.which("xezim"), reason="requires Xezim 0.11.7")
 def test_soc_preview_live(tmp_path):
     output = tmp_path / "evidence"
     report = preview.verify(output)
@@ -35,7 +35,7 @@ def test_soc_preview_live(tmp_path):
     assert report["runs"]["early_interrupt"]["checks"]["REQ-IRQ"]["first_failing_cycle"] > 0
 
 
-@pytest.mark.skipif(not shutil.which("xezim"), reason="requires Xezim 0.11.6")
+@pytest.mark.skipif(not shutil.which("xezim"), reason="requires Xezim 0.11.7")
 def test_replay_relocated_snapshots_and_detect_tampering(tmp_path):
     output = tmp_path / "evidence"
     report = preview.verify(output)
