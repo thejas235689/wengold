@@ -1,7 +1,7 @@
 # Xezim simulation in WENGOLD
 
 Use Xezim as an optional external SystemVerilog simulator. WENGOLD's reference
-release for this adapter is **0.11.6**. WENGOLD does not download or bundle the
+release for this adapter is **0.11.7**. WENGOLD does not download or bundle the
 simulator or the UVM library, and the existing Icarus workflow is unchanged.
 
 ## Install the reference release
@@ -10,15 +10,15 @@ The upstream tag requires Rust 1.100+, Clang and the LLVM archive tools.
 The upstream repository pins the matching SystemVerilog front-end commit.
 
 ```bash
-git clone --depth 1 --branch 0.11.6 https://github.com/aionhw/xezim.git
+git clone --depth 1 --branch 0.11.7 https://github.com/aionhw/xezim.git
 cd xezim
 cargo build --release --bin xezim
 export PATH="$PWD/target/release:$PATH"
 xezim -V
 ```
 
-See the pinned [release notes](https://github.com/aionhw/xezim/releases/tag/0.11.6)
-and [build requirements](https://github.com/aionhw/xezim/blob/0.11.6/docs/building.md).
+See the pinned [release notes](https://github.com/aionhw/xezim/releases/tag/0.11.7)
+and [build requirements](https://github.com/aionhw/xezim/blob/0.11.7/docs/building.md).
 The adapter records the version it actually ran. Versions other than the
 reference version are not covered by this integration's release test.
 
