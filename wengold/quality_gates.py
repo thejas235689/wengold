@@ -88,10 +88,14 @@ def evaluate_quality_gates(manifest: dict[str, Any], project_root: str | Path) -
             continue
 
         seen_evidence: set[str] = set()
+        seen_types: set[str] = set()
         for index, artifact in enumerate(rows):
             label = f"{gate_id}[{index}]"
-            if artifact.get("artifact_type") not in policy["artifact_types"]:
+            artifact_type = artifact.get("artifact_type")
+            if artifact_type not in policy["artifact_types"]:
                 errors.append(f"{label}: unsupported artifact_type")
+            elif isinstance(artifact_type, str):
+                seen_types.add(artifact_type)
             if not isinstance(artifact.get("artifact_id"), str) or not artifact["artifact_id"].strip():
                 errors.append(f"{label}: missing artifact_id")
             _safe_file(root, artifact.get("path"), errors, f"{label}.artifact")
@@ -148,6 +152,9 @@ def evaluate_quality_gates(manifest: dict[str, Any], project_root: str | Path) -
                 if item.get("result") not in {"observed", "passed", "failed", "inconclusive"}:
                     errors.append(f"{ev_label}: result must be observed/passed/failed/inconclusive")
 
+        missing_types = sorted(policy.get("required_artifact_types", set()) - seen_types)
+        if missing_types:
+            errors.append("missing required artifact types: " + ", ".join(missing_types))
         missing = sorted(policy["evidence"] - seen_evidence)
         if missing:
             errors.append("missing required evidence kinds: " + ", ".join(missing))
