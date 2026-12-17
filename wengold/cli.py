@@ -1131,6 +1131,20 @@ def cmd_learn(args) -> int:
                   f" neighbourhood, or raise --min-pts)")
         return 0
 
+    if args.task == "assumptions":
+        from .learn.assumptions import KNOWN_ASSUMPTIONS
+        print(f"  {'name':<10}{'status':<12}statement")
+        print("  " + "-" * 74)
+        for a in KNOWN_ASSUMPTIONS.values():
+            print(f"  {a.id:<10}{a.status:<12}{a.statement[:56]}")
+            if a.note:
+                print(f"  {'':<22}{a.note[:70]}")
+        print("\n  An assumption is UNPROVEN or REFUTED; there is no PROVED, "
+              "because an")
+        print("  assumption is the thing you did not prove. A result citing one "
+              "is CONDITIONAL.")
+        return 0
+
     if args.task == "rl":
         from .kernel.validity import Result
         from .learn import rl
@@ -1171,6 +1185,18 @@ def cmd_learn(args) -> int:
         scored = [(n, r) for n, r in rows if "error" not in r]
         best = max(scored, key=lambda t: (t[1]["mean_settled"],
                                           -t[1]["mean_cost"]))
+        if args.assume:
+            from .learn.assumptions import conditional_result
+            try:
+                s = conditional_result("learn rl", *args.assume)
+            except KeyError as e:
+                print(f"\n  cannot cite that assumption: {e}")
+                return 1
+            print(f"\n  {s.describe()}")
+            if s.status != "VALID":
+                print("  These numbers are conditional on a premise nobody has "
+                      "proved. Quote them with the premise, or not at all.")
+
         print(f"\n  best on this problem: {best[0]}")
         if best[0] in ("random", "cheapest first", "greedy ratio"):
             print("  No learned policy beats the simple heuristic here.")
@@ -1685,7 +1711,7 @@ def main(argv=None) -> int:
     p = sub.add_parser("learn", help="machine learning over the graph")
     p.add_argument("task", nargs="?", default="cluster",
                    choices=["cluster", "supervised", "rl", "regress", "dbscan",
-                            "generative", "waveform"])
+                            "generative", "waveform", "assumptions"])
     p.add_argument("path", nargs="?", default=".")
     p.add_argument("--include", action="append", default=[])
     p.add_argument("--define", action="append", default=[])
@@ -1697,6 +1723,9 @@ def main(argv=None) -> int:
                         "neighbours (1 floods on a big design)")
     p.add_argument("--designs", type=int, default=16, help="designs to generate")
     p.add_argument("--episodes", type=int, default=2000)
+    p.add_argument("--assume", action="append", default=[], metavar="NAME",
+                   help="an unproven premise this run rests on (e.g. GRH). The "
+                        "result is reported CONDITIONAL, never VALID")
     p.add_argument("--algo", default="linear",
                    choices=["linear", "dqn", "ppo", "all"],
                    help="with --task rl: which learner to train. 'all' trains each "
