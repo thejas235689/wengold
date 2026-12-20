@@ -276,6 +276,69 @@ and a multi-bit bus is told not to be given one. Applying the suggestion turns t
 failing check into a passing one. When no check ran, it produces nothing rather
 than a generic list.
 
+## Mathematical pattern discovery
+
+WENGOLD includes a bounded, exact integer-sequence discovery command:
+
+```bash
+wengold mathdiscover 1,4,9,16,25,36
+```
+
+It fits Newton forward-difference polynomials using rational arithmetic. For each
+candidate degree, the first degree-plus-one terms are the training prefix and at
+least two later terms are held out. A candidate is returned only when every
+held-out term matches exactly. The report records the degree, Newton coefficients,
+formula, validation terms and search limits.
+
+The verdict is deliberately `PATTERN_MATCH_NOT_PROOF`. A finite sequence can be
+matched by many different functions, and agreement on a finite prefix does not
+prove an infinite identity. This command searches only equally spaced,
+integer-indexed polynomial patterns; it is not a prime-pattern detector, a
+general conjecture prover or a Lean proof. Use `--out report.json` to preserve
+the auditable result.
+
+The separate `wengold mathkg` command extracts statements and references from
+research documents; `--conjectures --falsify` generates structural candidate
+statements and attempts the limited falsifiers implemented for those patterns.
+Those outputs remain conjectures or bounded corpus observations, not theorems.
+
+### Elliptic curves over finite fields
+
+Explore a nonsingular short Weierstrass curve over a small prime field:
+
+```bash
+wengold ellipticff 101 2 3
+wengold ellipticff 101 2 3 --sample-points 12 --out curve-report.json
+```
+
+The module implements exact point addition, point negation, double-and-add
+scalar multiplication, enumeration of affine points, group-order counting
+(including the point at infinity), and sample point-order calculations. It
+checks the nonzero-discriminant condition and reports the integer Hasse interval.
+The field modulus is prime and bounded by a 10,000 safety cap.
+
+This computes E(F_p), not E(Q). It does not determine all rational points,
+Mordell-Weil rank, generators over Q, or prove a statement about rational
+solutions. The output labels this finite-field scope explicitly.
+
+### Bounded prime exploration
+
+Explore primes and finite prime constellations with an explicit upper bound:
+
+```bash
+wengold primepatterns 100000
+wengold primepatterns 100000 --out prime-report.json
+```
+
+The report includes the prime count, consecutive-prime gap histogram, maximum
+observed gap and pairs, twin/cousin/sexy prime pairs, Sophie Germain primes and
+safe primes. For Sophie Germain results, both p and 2p+1 must be within the
+requested limit. The implementation uses a standard sieve and enforces a
+5,000,000 upper-bound safety cap.
+
+These are finite computational observations only. The output explicitly does
+not claim an infinite prime-distribution theorem or prove any prime conjecture.
+
 ## Machine learning, and what it is worth
 
 `wengold learn` ships five methods over the graph: clustering, supervised triage,
@@ -997,3 +1060,61 @@ Dual-licensed under either of
 
 at your option. Contributions are accepted under the same terms unless you state
 otherwise.
+
+
+## Exact algebra: finite-field Gröbner bases
+
+WENGOLD includes a bounded Buchberger implementation for sparse multivariate
+polynomials over a prime field. It uses lexicographic monomial order and exact
+modular arithmetic. Input is JSON: each polynomial is a list of terms with an
+exponent vector and integer coefficient; exponent positions follow
+`--variables`.
+
+Example input (`ideal.json`):
+```json
+[
+  [{"exponents": [1, 0], "coefficient": 1},
+   {"exponents": [0, 1], "coefficient": 1}],
+  [{"exponents": [0, 2], "coefficient": 1},
+   {"exponents": [0, 0], "coefficient": -1}]
+]
+```
+
+`wengold groebner ideal.json --variables x,y --modulus 5 --out basis.json`
+
+The implementation is exact for the specified prime field and order, but
+resource-limited. It is not a rational/integer-ideal solver, a proof about
+geometry over other fields, or a substitute for a mature CAS. Cross-check
+research results against SageMath, Singular or Macaulay2 before relying on them.
+
+
+## Lean 4 proof-checking bridge
+
+WENGOLD can invoke an installed Lean 4 compiler to check a user-authored proof
+file. This is deliberately a proof-checking bridge, not an LLM proof generator.
+It captures compiler output, enforces a timeout and source-size limit, and
+flags the Lean token `sorry` outside comments and strings.
+
+Check a standalone Lean file:
+
+```bash
+wengold lean-check Proof.lean --out proof-check.json
+```
+
+For a Mathlib or other Lake-managed project:
+
+```bash
+wengold lean-check Proof.lean --project-root /path/to/lean-project
+```
+
+Install Lean 4 and Lake using the official Lean installation instructions;
+for Mathlib projects, initialize dependencies with Lake in that project first.
+The result distinguishes missing tools, timeout, compiler rejection,
+compiler acceptance with `sorry`, and compiler acceptance without a detected
+`sorry` token.
+
+**Trust boundary:** compiler acceptance is not a full dependency audit.
+User-declared axioms, imported modules and the theorem's intended meaning still
+require review. The lexical `sorry` scan is a guardrail, not a substitute for
+Lean's proof-term and axiom inspection. No model-generated theorem is silently
+marked verified.
