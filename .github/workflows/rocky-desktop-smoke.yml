@@ -54,7 +54,7 @@ jobs:
           dnf --setopt=reposdir="$repos" -y install \
             git python3.11 python3.11-pip shadow-utils util-linux \
             libglvnd-egl libglvnd-opengl libglvnd-glx mesa-libEGL \
-            libxkbcommon-x11 xcb-util-cursor fontconfig dejavu-sans-fonts
+            libxkbcommon-x11 xcb-util-cursor fontconfig dejavu-sans-fonts dbus-libs
           rm -r -- "$repos"
       - uses: actions/checkout@v4
         with:
