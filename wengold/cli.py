@@ -969,17 +969,22 @@ def cmd_learn(args) -> int:
 
     if args.task == "waveform":
         # `learn waveform <dump.vcd>` — the features the README describes. It reads
-        # a VCD rather than a project, because that is what a waveform is.
+        # a simulator dump rather than a project.
         import os
         from .learn.waveform_features import (activity_summary, waveform_dataset)
-        from .wave import from_vcd
+        from .wave import from_fst, from_vcd
         if not os.path.exists(args.path):
             print(f"  no such file: {args.path}")
             return 2
         if not args.path.lower().endswith((".vcd", ".fst")):
-            print(f"  waveform expects a .vcd dump, got: {args.path}")
+            print(f"  waveform expects a .vcd or .fst dump, got: {args.path}")
             return 2
-        wave = from_vcd(args.path)
+        try:
+            reader = from_fst if args.path.lower().endswith(".fst") else from_vcd
+            wave = reader(args.path)
+        except (OSError, ValueError) as exc:
+            print(f"  waveform decode error: {exc}")
+            return 2
         names, X = waveform_dataset(wave)
         print(f"  {len(names)} signal(s) × {len(X[0]) if X else 0} feature(s)")
         print(f"  {activity_summary(wave)['verdict']}\n")
