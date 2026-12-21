@@ -25,7 +25,11 @@ verilator="${VERILATOR:-verilator}"
 build="$output/obj"
 "$verilator" --version | tee "$output/verilator-version.txt"
 cd "$root/examples/dv_workflow"
-args=(--binary --timing -j "${VERILATOR_JOBS:-2}" -Wno-fatal -DUVM_NO_DPI
+# Group generated C++ and disable optimization: this is a behavior smoke,
+# not a performance benchmark, and the full UVM library is expensive to build.
+args=(--binary --timing -j "${VERILATOR_JOBS:-2}" --output-groups 24
+      -MAKEFLAGS 'OPT_FAST=-O0 OPT_SLOW=-O0 OPT_GLOBAL=-O0'
+      -Wno-fatal -DUVM_NO_DPI
       "+incdir+$uvm" --top-module counter4_uvm_tb --Mdir "$build"
       "$uvm/uvm_pkg.sv" rtl/counter4.sv tb/counter4_uvm_tb.sv)
 printf '%q ' "$verilator" "${args[@]}" > "$output/compile-command.txt"

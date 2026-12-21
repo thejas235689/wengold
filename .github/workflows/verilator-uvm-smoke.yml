@@ -34,7 +34,7 @@ jobs:
       - name: Install native build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends autoconf bison flex g++ help2man make
+          sudo apt-get install -y --no-install-recommends autoconf bison flex g++ help2man libfl-dev make perl
       - name: Build pinned upstream Verilator 5.048
         run: |
           git init "$RUNNER_TEMP/verilator-src"
