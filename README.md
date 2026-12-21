@@ -322,6 +322,10 @@ and `spimemio.v`: inject a fault, simulate, compare the output trace.
 signal — `wengold learn waveform` separates clocks from data buses from tied-off
 nets at 18/19 correct with no labels — but that signal does not predict faults.
 
+For waveform learning, VCD is read directly. FST requires GTKWave's `fst2vcd` on
+PATH. Missing or failed conversion is reported as an error, not as an empty
+feature report. FST decoding is capped at 16 MiB of VCD output and 30 seconds.
+
 The structural reason is worth stating: a fault injected into RTL is present from
 time zero, so there is no "before" to warn from. Early-warning localisation assumes
 a degradation that develops over time, and mutation testing cannot manufacture one.
