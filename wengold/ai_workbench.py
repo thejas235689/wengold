@@ -232,6 +232,77 @@ def _satya_models(root: Path, model_rel: str) -> list[str]:
     return members
 
 
+def _satya_trace_status(status: str) -> dict:
+    return {"trace_status": status, "unevaluated_constraint_count": None,
+            "unsatisfied_trace_count": None}
+
+
+def _satya_trace_summary(output: str) -> dict:
+    """Validate the v0.88 trace shape; preserve unsupported solver evidence."""
+    header = re.match(
+        r"Satya scenario trace\n=+\nroot action[ \t]*:[ \t]*(.+)\n"
+        r"top component[ \t]*:[ \t]*(.+)\nsteps[ \t]*:[ \t]*(\d+)\n"
+        r"concrete steps[ \t]*:[ \t]*(\d+)\nwarnings[ \t]*:[ \t]*(\d+)\n",
+        output,
+    )
+    if not header or not output.endswith("\n"):
+        return _satya_trace_status("unrecognized")
+    root_action, top_component, step_count, concrete_count, warning_count = header.groups()
+    body = output[header.end():]
+    records = re.findall(r"(?m)^ *(\d+)\. [^\n]+[ \t]@[ \t]+[^\n]*?"
+                         r"[ \t]+\[[^\]\n]+\]( \[UNRESOLVED\])?(?:[ \t][^\n]*)?$", body)
+    partial = sum(bool(tag) for _, tag in records)
+    if (step_count != str(len(records)) or concrete_count != str(len(records) - partial)
+            or any(index != str(expected) for expected, (index, _) in enumerate(records))
+            or len(warning_count) > 9):
+        return _satya_trace_status("unrecognized")
+    unevaluated = len(re.findall(r"(?m)^ +not evaluated:", body))
+    unsatisfied = len(re.findall(r"(?m)^ +not satisfied:", body))
+    counted_failure = any(
+        satisfied != total
+        for satisfied, total in re.findall(r"(?m)^ +constraints: (\d+)/(\d+) satisfied$", body)
+    )
+    return {"trace_status": "checked", "root_action": root_action,
+            "top_component": top_component, "steps": len(records),
+            "concrete_steps": len(records) - partial, "partial_steps": partial,
+            "warning_count": int(warning_count), "unevaluated_constraint_count": unevaluated,
+            "unsatisfied_trace_count": unsatisfied, "counted_constraint_failure": counted_failure}
+
+
+def _satya_trace_diagnostics(argv: list[str], base: Path, trace: Path,
+                             payload: dict, scenario: dict) -> dict:
+    """Reconcile clean-looking v0.88 JSON with the solver's fuller trace."""
+    result = run_tool([argv[0], "solve", *argv[2:], "-o", str(trace)],
+                      cwd=str(base), timeout=45)
+    try:
+        if (not result["ok"] or trace.is_symlink() or not trace.is_file()
+                or trace.stat().st_size > _SATYA_MAX_ARTIFACT):
+            return _satya_trace_status("unavailable")
+        summary = _satya_trace_summary(trace.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError):
+        return _satya_trace_status("unavailable")
+    if summary["trace_status"] != "checked":
+        return summary
+    expected = {"root_action": payload.get("root_action"), "steps": scenario["steps"],
+                "warning_count": scenario["warning_count"]}
+    if "concrete_step_count" in payload:
+        expected["concrete_steps"] = payload["concrete_step_count"]
+    if "top_component" in payload:
+        expected["top_component"] = ("<none>" if payload["top_component"] is None
+                                     else payload["top_component"])
+    if any(summary[name] != value for name, value in expected.items()):
+        return _satya_trace_status("unrecognized")
+    return {name: summary[name] for name in ("trace_status", "unevaluated_constraint_count",
+                                            "unsatisfied_trace_count", "counted_constraint_failure")}
+
+
+def _satya_trace_is_inconclusive(summary: dict) -> bool:
+    return (summary["trace_status"] != "checked" or not summary.get("steps", 0)
+            or any(summary.get(name) for name in
+                   ("partial_steps", "warning_count", "unevaluated_constraint_count",
+                    "unsatisfied_trace_count", "counted_constraint_failure")))
+
+
 def satya_run(root: str | Path, model_rel: str, operation: str, *, backend: str = "uvm",
               action: str = "", seed: int = 1) -> dict:
     """Run Satya without a shell. A successful invocation is not signoff."""
@@ -293,6 +364,14 @@ def satya_run(root: str | Path, model_rel: str, operation: str, *, backend: str 
                 return {**failure, "error": "Satya emitted invalid scenario JSON"}
         inconclusive = scenario is not None and (
             not scenario["steps"] or scenario["partial_steps"] or scenario["warning_count"])
+        if backend == "trace":
+            scenario = _satya_trace_summary(code)
+            inconclusive = _satya_trace_is_inconclusive(scenario)
+        elif scenario is not None and not inconclusive:
+            scenario.update(_satya_trace_diagnostics(
+                argv, base, Path(tmp) / "diagnostics.trace", payload, scenario,
+            ))
+            inconclusive = _satya_trace_is_inconclusive(scenario)
         return {**res, "ok": not inconclusive, "generated": True,
                 "status": "generated_inconclusive" if inconclusive else "generated_unverified",
                 "scenario": scenario, "backend": backend, "seed": seed,

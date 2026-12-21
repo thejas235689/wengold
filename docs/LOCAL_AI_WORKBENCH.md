@@ -76,6 +76,12 @@ sh wengold.sh satya gen verification/demo.pss --backend json --action test --see
 Generation supports `uvm`, `c`, `fw`, `bench`, `json`, and `trace`.
 The report contains the generated text preview, its full artifact SHA-256, and
 a truncation flag. Run Satya directly if a full artifact exceeds the preview.
+An otherwise clean JSON generation is checked against Satya's solver trace at the same
+action and seed: v0.88.0 JSON omits unevaluated expressions. A missing or
+unrecognized trace, or a trace reporting unevaluated or unsatisfied
+expressions, makes the artifact inconclusive. Direct trace generation uses the
+same diagnostic checks. The artifact remains available for debug.
+
 A successful parse or check means Satya accepted the input. Solver output is
 not a proof. An unresolved step, a reported constraint shortfall, a warning,
 or an empty scenario in generated JSON is marked **inconclusive**, with CLI
