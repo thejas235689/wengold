@@ -36,6 +36,7 @@ def _read_project(path):
 
 def build_editor(QtWidgets):
     from PyQt6 import QtCore, QtGui
+    from quantum.service.trajectory import MAX_SEED, MAX_SHOT, ShotTrajectory
 
     gate_arity = {
         "H": 1, "X": 1, "Y": 1, "Z": 1, "S": 1, "SDG": 1, "T": 1, "TDG": 1,
@@ -268,12 +269,19 @@ def build_editor(QtWidgets):
         trace_ready = QtCore.pyqtSignal(object)
         failed = QtCore.pyqtSignal(str)
 
-        def __init__(self, backend_name, circuit):
+        def __init__(self, backend_name, circuit, *, shot=None, seed=7):
             super().__init__()
             self.backend_name, self.circuit = backend_name, circuit
+            self.shot, self.seed = shot, seed
 
         def run(self):
             try:
+                if self.shot is not None:
+                    from quantum.service.trajectory import build_shot_trajectory
+                    self.trace_ready.emit(build_shot_trajectory(
+                        self.circuit, seed=self.seed, shot=self.shot
+                    ))
+                    return
                 from quantum.backends.registry import create_backend
                 from quantum.service.debugger import build_debug_trace
                 backend = create_backend(self.backend_name)
@@ -353,6 +361,25 @@ def build_editor(QtWidgets):
     debug_layout = QtWidgets.QVBoxLayout(debug_panel)
     debug_summary = QtWidgets.QLabel("Build a trace to inspect each gate boundary.")
     debug_summary.setWordWrap(True)
+    replay_controls = QtWidgets.QHBoxLayout()
+    seed_input = QtWidgets.QSpinBox()
+    seed_input.setRange(0, MAX_SEED)
+    seed_input.setValue(7)
+    shot_input = QtWidgets.QSpinBox()
+    shot_input.setRange(1, MAX_SHOT)
+    replay_button = QtWidgets.QPushButton("Replay shot")
+    replay_button.setToolTip(
+        "Noiseless WENGOLD projective model; not a shot from the selected simulator"
+    )
+    show_gate_button = QtWidgets.QPushButton("Show highlighted gate")
+    show_gate_button.setEnabled(False)
+    replay_controls.addWidget(QtWidgets.QLabel("Ideal replay seed"))
+    replay_controls.addWidget(seed_input)
+    replay_controls.addWidget(QtWidgets.QLabel("Shot #"))
+    replay_controls.addWidget(shot_input)
+    replay_controls.addWidget(replay_button)
+    replay_controls.addWidget(show_gate_button)
+    replay_controls.addStretch()
     step_controls = QtWidgets.QHBoxLayout()
     previous_button = QtWidgets.QPushButton("◀ Previous")
     next_button = QtWidgets.QPushButton("Next ▶")
@@ -364,6 +391,7 @@ def build_editor(QtWidgets):
     step_controls.addWidget(previous_button)
     step_controls.addWidget(step_slider, 1)
     step_controls.addWidget(next_button)
+    debug_layout.addLayout(replay_controls)
     debug_layout.addWidget(debug_summary)
     debug_layout.addLayout(step_controls)
     outer.addWidget(debug_panel)
@@ -388,6 +416,7 @@ def build_editor(QtWidgets):
         step_slider.setEnabled(False)
         previous_button.setEnabled(False)
         next_button.setEnabled(False)
+        show_gate_button.setEnabled(False)
         debug_summary.setText("Build a trace to inspect the current circuit.")
 
     def remember():
@@ -480,6 +509,9 @@ def build_editor(QtWidgets):
         root._workers.remove(worker)
         run_button.setEnabled(True)
         debug_button.setEnabled(True)
+        replay_button.setEnabled(True)
+        seed_input.setEnabled(True)
+        shot_input.setEnabled(True)
         open_button.setEnabled(True)
         wires_input.setEnabled(True)
         canvas.setAcceptDrops(True)
@@ -487,6 +519,9 @@ def build_editor(QtWidgets):
         worker.deleteLater()
 
     def protect_circuit():
+        replay_button.setEnabled(False)
+        seed_input.setEnabled(False)
+        shot_input.setEnabled(False)
         open_button.setEnabled(False)
         wires_input.setEnabled(False)
         canvas.setAcceptDrops(False)
@@ -511,10 +546,24 @@ def build_editor(QtWidgets):
         operation = snapshot.operation_id or "—"
         duration = (f"{snapshot.execution_time_ms:.3f} ms"
                     if snapshot.execution_time_ms is not None else "n/a")
+        evidence = ""
+        if isinstance(trace, ShotTrajectory):
+            evidence = (
+                f"\nIdeal replay · seed {trace.seed} · shot {trace.shot} · "
+                f"c[n-1:0] = {snapshot.classical_display or '—'}"
+            )
+            for event in snapshot.measurements:
+                target = (" (reset, not written)" if event.classical_bit is None
+                          else f" → c[{event.classical_bit}]")
+                evidence += (
+                    f"\nq[{event.qubit}]{target} = {event.value} "
+                    f"(conditional p={event.probability:.6g})"
+                )
         debug_summary.setText(
             f"Step {snapshot.step}/{trace.num_steps} · {snapshot.gate} · "
-            f"operation {operation} · backend {trace.backend} · {duration}\n{delta_text}"
+            f"operation {operation} · backend {trace.backend} · {duration}\n{delta_text}{evidence}"
         )
+        show_gate_button.setEnabled(snapshot.operation_id is not None)
         previous_button.setEnabled(snapshot.step > 0)
         next_button.setEnabled(snapshot.step < trace.num_steps)
         tabs.setCurrentWidget(state_visualizer)
@@ -527,7 +576,7 @@ def build_editor(QtWidgets):
             step_slider.setValue(max(0, min(root.debug_trace.num_steps,
                                             step_slider.value() + delta)))
 
-    def launch_debug():
+    def launch_debug(*, replay=False):
         if any_worker_running():
             status_label.setText("Wait for the active simulator task to finish.")
             return
@@ -536,12 +585,19 @@ def build_editor(QtWidgets):
         except Exception as exc:
             status_label.setText(f"Circuit validation failed: {exc}")
             return
+        stale_trace()
+        canvas.set_debug_operation(None)
         debug_button.setEnabled(False)
         run_button.setEnabled(False)
-        step_slider.setEnabled(False)
-        status_label.setText(f"Building gate-by-gate trace on {backend_combo.currentText()}…")
+        status_label.setText(
+            "Replaying an ideal WENGOLD shot (not the selected simulator)…" if replay
+            else f"Building gate-by-gate trace on {backend_combo.currentText()}…"
+        )
         protect_circuit()
-        worker = DebugWorker(backend_combo.currentData(), circuit)
+        worker = DebugWorker(
+            backend_combo.currentData(), circuit,
+            shot=shot_input.value() if replay else None, seed=seed_input.value()
+        )
 
         def trace_ready(trace):
             root.debug_trace = trace
@@ -552,7 +608,9 @@ def build_editor(QtWidgets):
             step_slider.setEnabled(True)
             show_debug_step(0)
             status_label.setText(
-                f"Debug trace ready · {trace.num_steps} gates · {len(trace.snapshots)} snapshots"
+                f"Ideal shot replay ready · seed {trace.seed} · shot {trace.shot} · "
+                f"{len(trace.snapshots)} snapshots" if isinstance(trace, ShotTrajectory)
+                else f"Debug trace ready · {trace.num_steps} gates · {len(trace.snapshots)} snapshots"
             )
 
         def trace_failed(message):
@@ -583,10 +641,7 @@ def build_editor(QtWidgets):
         protect_circuit()
 
         def show_result(result):
-            root.debug_trace = None
-            step_slider.setEnabled(False)
-            previous_button.setEnabled(False)
-            next_button.setEnabled(False)
+            stale_trace()
             canvas.set_debug_operation(None)
             if result.statevector is not None:
                 state_visualizer.set_statevector(result.statevector)
@@ -615,7 +670,9 @@ def build_editor(QtWidgets):
         worker.start()
 
     run_button.clicked.connect(launch_simulation)
-    debug_button.clicked.connect(launch_debug)
+    debug_button.clicked.connect(lambda: launch_debug())
+    replay_button.clicked.connect(lambda: launch_debug(replay=True))
+    show_gate_button.clicked.connect(lambda: tabs.setCurrentWidget(canvas))
     previous_button.clicked.connect(lambda: move_step(-1))
     next_button.clicked.connect(lambda: move_step(1))
     step_slider.valueChanged.connect(on_slider_changed)
@@ -636,6 +693,10 @@ def build_editor(QtWidgets):
     root.status_label = status_label
     root.run_simulation = launch_simulation
     root.run_debug_trace = launch_debug
+    root.replay_button = replay_button
+    root.replay_seed_input = seed_input
+    root.replay_shot_input = shot_input
+    root.show_replay_gate_button = show_gate_button
     root.debug_slider = step_slider
     root.debug_summary = debug_summary
     root.debug_previous_button = previous_button
