@@ -22,8 +22,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: thejas235689/satya
-          # Satya v0.88.0: pinned to the reviewed CLI and scenario schema.
-          ref: df52906a9838a2aa3baf031c299c4501426d02f7
+          # Satya v0.88.0 plus reviewed PSS and UVM regression fixes, pinned by commit.
+          ref: b3afe229070831d8fcdc1b1008ef0243d19fd99d
           path: upstream-satya
           persist-credentials: false
       - name: Build and test Satya
