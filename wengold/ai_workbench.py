@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import ipaddress
+import json
 from pathlib import Path
 import re
 import shutil
@@ -60,7 +61,6 @@ def generate(profile: str, task: str, backend: str, endpoint: str, model: str,
         output = ask(prompt)
         extra = {}
     else:
-        import json
         from .multi_rag import MultiRAG, compiler_probe, context_payload, prompt_context
 
         if project_root is None:
@@ -199,36 +199,115 @@ def tool_status() -> dict:
              "vcs", "xrun", "vsim", "ngspice", "klayout")}
 
 
-def satya_check(root: str | Path, model_rel: str) -> dict:
-    path = project_file(root, model_rel, (".pss", ".psf", ".json"))
+SATYA_BACKENDS = {
+    "uvm": "sequences.sv", "c": "test.c", "fw": "firmware.md",
+    "bench": "bench.py", "json": "scenario.json", "trace": "scenario.txt",
+}
+_SATYA_SCOPE = "Satya tool output is not PSS conformance, DUT simulation, or signoff."
+_SATYA_PREVIEW = 150_000
+_SATYA_MAX_ARTIFACT = 16 * 1024 * 1024
+
+
+def _satya_models(root: Path, model_rel: str) -> list[str]:
+    model = project_file(root, model_rel, (".pss", ".psf", ".json"))
+    if model.suffix.lower() != ".psf":
+        return [str(model)]
+
+    # Execute with the checked members, not the manifest; Satya's project-file
+    # reader accepts absolute and out-of-tree references.
+    members = []
+    for line in model.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith(("#", "//")):
+            continue
+        if not re.match(r"^-pss\s+", line):
+            raise ValueError("unsupported Satya project directive; expected -pss <file>")
+        name = line[5:].strip().strip('"')
+        if not name or Path(name).is_absolute():
+            raise ValueError("Satya project members must be relative .pss files")
+        rel = model.parent.relative_to(root) / name
+        members.append(str(project_file(root, str(rel), (".pss",))))
+    if not members:
+        raise ValueError("Satya project contains no .pss members")
+    return members
+
+
+def satya_run(root: str | Path, model_rel: str, operation: str, *, backend: str = "uvm",
+              action: str = "", seed: int = 1) -> dict:
+    """Run Satya without a shell. A successful invocation is not signoff."""
+    if operation not in ("parse", "check", "solve", "gen", "backends", "demo"):
+        raise ValueError("unsupported Satya operation")
+    if backend not in SATYA_BACKENDS:
+        raise ValueError("unsupported Satya generation backend")
+    if type(seed) is not int or not 0 <= seed < 2**64:
+        raise ValueError("Satya seed must be an unsigned 64-bit integer")
+    if action and not re.fullmatch(r"[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*", action, re.ASCII):
+        raise ValueError("invalid Satya root action")
+    base = Path(root).resolve()
+    files = [] if operation in ("backends", "demo") else _satya_models(base, model_rel)
     exe = shutil.which("satya")
     if not exe:
         return {"ok": False, "status": "unavailable", "output": "Satya not installed"}
-    result = run_tool([exe, "check", str(path)], cwd=str(Path(root).resolve()), timeout=30)
-    return {"status": "check_pass" if result["ok"] else "check_failed", **result}
+    argv = [exe, operation, *files]
+    if operation in ("solve", "gen", "demo"):
+        argv += ["--seed", str(seed)]
+        if action:
+            argv += ["--action", action]
+    if operation != "gen":
+        res = run_tool(argv, cwd=str(base), timeout=45)
+        status = {
+            "parse": "parse_completed", "check": "check_pass", "solve": "solver_reported",
+            "backends": "backends_listed", "demo": "demo_completed",
+        }[operation]
+        return {**res, "status": status if res["ok"] else f"{operation}_failed",
+                "note": _SATYA_SCOPE}
 
+    with tempfile.TemporaryDirectory(prefix="wengold-pss-") as tmp:
+        artifact = Path(tmp) / SATYA_BACKENDS[backend]
+        res = run_tool([*argv, "--backend", backend, "-o", str(artifact)],
+                       cwd=str(base), timeout=45)
+        failure = {**res, "ok": False, "status": "generation_failed", "backend": backend}
+        if not res["ok"]:
+            return failure
+        if not artifact.is_file() or artifact.is_symlink():
+            return {**failure, "error": "Satya exited zero without a regular output file"}
+        if artifact.stat().st_size > _SATYA_MAX_ARTIFACT:
+            return {**failure, "error": "Satya output exceeds 16 MiB"}
+        raw = artifact.read_bytes()
+        if not raw.strip():
+            return {**failure, "error": "Satya emitted an empty output file"}
+        code = raw.decode("utf-8", errors="replace")
+        scenario = None
+        if backend == "json":
+            try:
+                payload = json.loads(raw)
+                steps, warnings = payload["steps"], payload["warnings"]
+                if not isinstance(steps, list) or not isinstance(warnings, list):
+                    raise ValueError("expected Satya steps and warnings arrays")
+                partial = sum(step["unresolved"] is not False or
+                              step["constraints"]["satisfied"] != step["constraints"]["total"]
+                              for step in steps)
+                scenario = {"steps": len(steps), "partial_steps": partial,
+                            "warning_count": len(warnings)}
+            except (ValueError, TypeError, KeyError, RecursionError):
+                return {**failure, "error": "Satya emitted invalid scenario JSON"}
+        inconclusive = scenario is not None and (
+            not scenario["steps"] or scenario["partial_steps"] or scenario["warning_count"])
+        return {**res, "ok": not inconclusive, "generated": True,
+                "status": "generated_inconclusive" if inconclusive else "generated_unverified",
+                "scenario": scenario, "backend": backend, "seed": seed,
+                "action": action or None, "filename": artifact.name,
+                "code": code[:_SATYA_PREVIEW], "truncated": len(code) > _SATYA_PREVIEW,
+                "sha256": hashlib.sha256(raw).hexdigest(),
+                "note": "Generated output has not been compiled or executed. " + _SATYA_SCOPE}
+
+
+def satya_check(root: str | Path, model_rel: str) -> dict:
+    return satya_run(root, model_rel, "check")
 
 
 def satya_generate_uvm(root: str | Path, model_rel: str) -> dict:
-    """Generate UVM sequences with Satya's documented UVM backend.
-
-    This confirms generator invocation only; it does not simulate the sequences.
-    """
-    path = project_file(root, model_rel, (".pss", ".psf", ".json"))
-    exe = shutil.which("satya")
-    if not exe:
-        return {"ok": False, "status": "unavailable", "output": "Satya not installed"}
-    with tempfile.TemporaryDirectory(prefix="wengold-pss-") as tmp:
-        output = Path(tmp) / "sequences.sv"
-        res = run_tool([exe, "gen", str(path), "--backend", "uvm",
-                        "-o", str(output)], cwd=str(Path(root).resolve()), timeout=45)
-        if not res["ok"] or not output.is_file():
-            return {"ok": False, "status": "generation_failed", **res}
-        code = output.read_text(encoding="utf-8", errors="replace")
-        return {"ok": True, "status": "generated_unverified",
-                "output": res["output"], "code": code[:150000],
-                "sha256": hashlib.sha256(code.encode()).hexdigest(),
-                "note": "Generated UVM code has not been compiled or simulated."}
+    return satya_run(root, model_rel, "gen")
 
 
 def rustdv_unit_check(project_root: str | Path, rel: str = "") -> dict:

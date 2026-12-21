@@ -1,0 +1,43 @@
+name: Satya PSS integration
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  satya:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/checkout@v4
+        with:
+          repository: thejas235689/satya
+          # Satya v0.88.0: pinned to the reviewed CLI and scenario schema.
+          ref: df52906a9838a2aa3baf031c299c4501426d02f7
+          path: upstream-satya
+          persist-credentials: false
+      - name: Build and test Satya
+        working-directory: upstream-satya
+        run: |
+          cargo test --locked --all-targets
+          cargo build --locked --bin satya
+          echo "$PWD/target/debug" >> "$GITHUB_PATH"
+      - name: Install Icarus Verilog
+        run: sudo apt-get update && sudo apt-get install -y iverilog
+      - name: Exercise WENGOLD with the real binary
+        env:
+          WENGOLD_REQUIRE_SATYA: "1"
+        run: |
+          python -m pip install 'pytest>=8,<9'
+          sh wengold.sh satya backends
+          python -m pytest -q -rs tests/test_satya.py

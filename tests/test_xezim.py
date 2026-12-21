@@ -51,7 +51,7 @@ import json
 import os
 import sys
 if sys.argv[1:] == ["-V"]:
-    print("xezim version 0.11.6")
+    print("xezim version 0.11.7")
 else:
     print(json.dumps(sys.argv[1:]))
     assert "XEZIM_INIT_REG" not in os.environ
@@ -67,7 +67,7 @@ else:
                  "--project", str(tmp_path), "--pass-marker", "PASS", "--log", "results/run.log",
                  "-I", "headers", "-D", "ENABLE=1", "ordinary.sv", "test with spaces.sv"]) == 0
     result = json.loads(capsys.readouterr().out)
-    assert result["spec"]["version"] == "0.11.6" and result["spec"]["seed"] == 42
+    assert result["spec"]["version"] == "0.11.7" and result["spec"]["seed"] == 42
     expected = ["--simulate", "--strict-top", "--error-exit", "--no-cache", "-s", "tb",
                 "-D", "ENABLE=1", "-I", str(tmp_path / "headers"),
                 str(tmp_path / "ordinary.sv"), str(tmp_path / "test with spaces.sv"), "+seed=42"]

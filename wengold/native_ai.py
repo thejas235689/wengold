@@ -11,7 +11,8 @@ from .ai_prompts import PROFILES
 from .multi_rag import MultiRAG
 from .eda_flows import inspect_manifest, execute_manifest
 from .ai_workbench import (generate, list_models, tool_status, validate_rtl, satya_check,
-                           satya_generate_uvm, rustdv_unit_check, rustdv_simulate, test_connection)
+                           satya_generate_uvm, satya_run, SATYA_BACKENDS,
+                           rustdv_unit_check, rustdv_simulate, test_connection)
 
 
 def create_ai_tab(root, QtCore, QtGui, QtWidgets, parent=None):
@@ -75,6 +76,28 @@ def create_ai_tab(root, QtCore, QtGui, QtWidgets, parent=None):
     actions.addWidget(eda_btn)
     actions.addStretch(1)
     outer.addLayout(actions)
+
+    pss_row = QtWidgets.QHBoxLayout()
+    pss_file = QtWidgets.QLineEdit()
+    pss_file.setObjectName("aiSatyaModel")
+    pss_file.setPlaceholderText("Project-relative .pss, .psf or .json")
+    pss_action = QtWidgets.QLineEdit()
+    pss_action.setPlaceholderText("Optional root action")
+    pss_seed = QtWidgets.QLineEdit("1")
+    pss_seed.setMaximumWidth(100)
+    pss_seed.setToolTip("Unsigned 64-bit solver seed")
+    pss_operation = QtWidgets.QComboBox()
+    pss_operation.setObjectName("aiSatyaOperation")
+    pss_operation.addItems(["parse", "check", "solve", "gen", "backends", "demo"])
+    pss_backend = QtWidgets.QComboBox()
+    pss_backend.setObjectName("aiSatyaBackend")
+    pss_backend.addItems(list(SATYA_BACKENDS))
+    pss_run = QtWidgets.QPushButton("Run Satya")
+    pss_run.setObjectName("aiSatyaRun")
+    for widget in (QtWidgets.QLabel("Satya PSS"), pss_file, pss_operation, pss_backend,
+                   pss_action, QtWidgets.QLabel("Seed"), pss_seed, pss_run):
+        pss_row.addWidget(widget)
+    outer.addLayout(pss_row)
 
     validation = QtWidgets.QHBoxLayout()
     testbench = QtWidgets.QLineEdit()
@@ -154,6 +177,10 @@ def create_ai_tab(root, QtCore, QtGui, QtWidgets, parent=None):
                     result = satya_check(*self.values)
                 elif self.op == "satya_uvm":
                     result = satya_generate_uvm(*self.values)
+                elif self.op == "satya_run":
+                    path, model, operation, output, action, seed = self.values
+                    result = satya_run(path, model, operation, backend=output,
+                                       action=action, seed=seed)
                 elif self.op == "rustdv":
                     result = rustdv_unit_check(*self.values)
                 elif self.op == "rustdv_sim":
@@ -172,7 +199,7 @@ def create_ai_tab(root, QtCore, QtGui, QtWidgets, parent=None):
     page.aiState = state
 
     buttons = (discover, roundtrip, generate_btn, compile_btn, satya_btn, uvm_btn,
-               rust_btn, rustsim_btn, eda_btn, inspect_btn, rag_preview)
+               rust_btn, rustsim_btn, eda_btn, inspect_btn, rag_preview, pss_run)
 
     def perform(op, values):
         if state["busy"]:
@@ -198,9 +225,10 @@ def create_ai_tab(root, QtCore, QtGui, QtWidgets, parent=None):
                     evidence.setPlainText("Server replied but reports zero models.")
                 else:
                     evidence.setPlainText("Local server models: " + ", ".join(result["models"]))
-            elif op == "satya_uvm" and result.get("ok"):
+            elif op in ("satya_uvm", "satya_run") and result.get("generated"):
                 preview.setPlainText(result["code"])
-                evidence.setPlainText("SATYA UVM GENERATED · UNVERIFIED\n" + result.get("note", ""))
+                report = {k: v for k, v in result.items() if k != "code"}
+                evidence.setPlainText(json.dumps(report, indent=2))
             elif op == "generate":
                 state["draft"] = result
                 preview.setPlainText(result["text"])
@@ -265,14 +293,28 @@ def create_ai_tab(root, QtCore, QtGui, QtWidgets, parent=None):
 
     compile_btn.clicked.connect(check_rtl)
 
+    def pss_path():
+        return pss_file.text().strip() or testbench.text().strip()
+
+    def run_pss():
+        try:
+            seed = int(pss_seed.text().strip())
+        except ValueError:
+            evidence.setPlainText("Satya seed must be an unsigned 64-bit integer.")
+            return
+        perform("satya_run", (root, pss_path(), pss_operation.currentText(),
+                              pss_backend.currentText(), pss_action.text().strip(), seed))
+
+    pss_run.clicked.connect(run_pss)
+
     def check_pss():
         if mode.currentText() != "Portable Stimulus / Satya":
             evidence.setPlainText("Choose Portable Stimulus / Satya first.")
             return
-        perform("satya", (root, testbench.text().strip()))
+        perform("satya", (root, pss_path()))
 
     satya_btn.clicked.connect(check_pss)
-    uvm_btn.clicked.connect(lambda: perform("satya_uvm", (root, testbench.text().strip())))
+    uvm_btn.clicked.connect(lambda: perform("satya_uvm", (root, pss_path())))
     rust_btn.clicked.connect(lambda: perform("rustdv", (root, top.text().strip())))
     rustsim_btn.clicked.connect(lambda: perform("rustdv_sim",
                                                (root, top.text().strip(), "icarus")))
