@@ -51,6 +51,93 @@ def test_json_scenario_warning_or_partial_step_is_inconclusive(
     assert result["status"] == "generated_inconclusive"
 
 
+@pytest.mark.parametrize("kind,trace_status,unevaluated,unsatisfied,ok", [
+    ("clean", "checked", 0, 0, True),
+    ("unevaluated", "checked", 1, 0, False),
+    ("unsatisfied", "checked", 0, 1, False),
+    ("missing", "unavailable", None, None, False),
+    ("timeout", "unavailable", None, None, False),
+    ("wrong_scenario", "unrecognized", None, None, False),
+    ("bad_top", "unrecognized", None, None, False),
+    ("bad_concrete", "unrecognized", None, None, False),
+    ("missing_step", "unrecognized", None, None, False),
+    ("step_out_of_order", "unrecognized", None, None, False),
+])
+def test_clean_json_is_reconciled_with_trace(
+        monkeypatch, model, fake_satya, kind, trace_status, unevaluated, unsatisfied, ok):
+    calls = []
+
+    def run(argv, **opts):
+        calls.append(argv)
+        artifact = Path(argv[-1])
+        if argv[1] == "gen":
+            artifact.write_text(json.dumps({
+                "root_action": "test", "top_component": "pss_top", "concrete_step_count": 1,
+                "steps": [{"unresolved": False, "constraints": {"satisfied": 1, "total": 1}}],
+                "warnings": [],
+            }), encoding="utf-8")
+        else:
+            assert argv[1] == "solve"
+            if kind == "timeout":
+                return {"ok": False, "exit_code": None, "output": "tool timed out"}
+            if kind != "missing":
+                root_action = "other" if kind == "wrong_scenario" else "test"
+                detail = {
+                    "unevaluated": "     not evaluated: expression\n",
+                    "unsatisfied": "       not satisfied: expression\n",
+                }.get(kind, "")
+                top = "other" if kind == "bad_top" else "pss_top"
+                concrete = 0 if kind == "bad_concrete" else 1
+                record = "" if kind == "missing_step" else (
+                    f"  {7 if kind == 'step_out_of_order' else 0}. test @ {top} [leaf]"
+                    f"{' [UNRESOLVED]' if not concrete else ''}\n"
+                )
+                artifact.write_text(
+                    "Satya scenario trace\n====================\n"
+                    f"root action     : {root_action}\n"
+                    f"top component   : {top}\nsteps           : 1\n"
+                    f"concrete steps  : {concrete}\nwarnings        : 0\n"
+                    f"\n{record}{detail}",
+                    encoding="utf-8",
+                )
+        return {"ok": True, "exit_code": 0, "output": ""}
+
+    monkeypatch.setattr(wb, "run_tool", run)
+    report = wb.satya_run(model, "simple.pss", "gen", backend="json", action="test", seed=7)
+    assert report["generated"] and report["ok"] is ok
+    assert report["status"] == ("generated_unverified" if ok else "generated_inconclusive")
+    assert report["scenario"]["trace_status"] == trace_status
+    assert report["scenario"]["unevaluated_constraint_count"] == unevaluated
+    assert report["scenario"]["unsatisfied_trace_count"] == unsatisfied
+    assert calls[0][2:-4] == calls[1][2:-2] == [
+        str(model / "simple.pss"), "--seed", "7", "--action", "test"]
+    assert calls[0][-4:-1] == ["--backend", "json", "-o"] and calls[1][-2] == "-o"
+
+
+@pytest.mark.parametrize("warning,unresolved", [(1, False), (0, True)])
+def test_direct_trace_keeps_warning_or_unresolved_artifact(
+        monkeypatch, model, fake_satya, warning, unresolved):
+    def generate(argv, **_opts):
+        assert argv[1] == "gen" and argv[-3] == "trace"
+        Path(argv[-1]).write_text(
+            "Satya scenario trace\n====================\n"
+            "root action     : test\ntop component   : pss_top\n"
+            f"steps           : 1\nconcrete steps  : {int(not unresolved)}\n"
+            f"warnings        : {warning}\n"
+            f"\n  0. test @ pss_top [leaf]{' [UNRESOLVED]' if unresolved else ''}\n"
+            f"{'Warnings' if warning else ''}\n", encoding="utf-8",
+        )
+        return {"ok": True, "exit_code": 0, "output": ""}
+
+    monkeypatch.setattr(wb, "run_tool", generate)
+    report = wb.satya_run(model, "simple.pss", "gen", backend="trace")
+    assert report["status"] == "generated_inconclusive"
+    assert report["generated"] and not report["ok"] and report["code"]
+    assert report["scenario"]["trace_status"] == "checked"
+    assert report["scenario"]["partial_steps"] == int(unresolved)
+    assert report["scenario"]["warning_count"] == warning
+
+
 def test_invalid_json_is_failure(monkeypatch, model, fake_satya):
     def run(argv, **_opts):
         Path(argv[-1]).write_bytes(b"not JSON")
@@ -124,6 +211,33 @@ def test_real_satya_cli_backends_and_seed(model):
                            text=True, check=True, timeout=15)
     (model / "broken.pss").write_text("component {", encoding="utf-8")
     assert not wb.satya_check(model, "broken.pss")["ok"]
+
+
+@pytest.mark.parametrize("backend", ["json", "trace"])
+def test_real_satya_unevaluated_constraint_is_inconclusive(model, capsys, backend):
+    if not shutil.which("satya"):
+        if os.environ.get("WENGOLD_REQUIRE_SATYA") == "1":
+            pytest.fail("required Satya executable missing")
+        pytest.skip("Satya is not installed")
+    from wengold.cli import main
+
+    (model / "unevaluated.pss").write_text(
+        "component pss_top { action test { rand int x; rand int y; "
+        "constraint y == 5; constraint x in [1, MISSING_ENUM_ITEM, 3]; }; };\n",
+        encoding="utf-8",
+    )
+    assert main(["satya", "gen", "unevaluated.pss", "--root", str(model),
+                 "--backend", backend, "--action", "test", "--seed", "7"]) == 3
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == "generated_inconclusive"
+    assert report["generated"] and not report["ok"]
+    assert report["scenario"]["partial_steps"] == report["scenario"]["warning_count"] == 0
+    assert report["scenario"]["trace_status"] == "checked"
+    assert report["scenario"]["unevaluated_constraint_count"] >= 1
+    if backend == "json":
+        assert json.loads(report["code"])["steps"][0]["constraints"] == {"satisfied": 1, "total": 1}
+    else:
+        assert "not evaluated:" in report["code"]
 
 
 def test_real_satya_scenario_drives_a_selfchecking_rtl_simulation(model):
