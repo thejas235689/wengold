@@ -32,7 +32,7 @@ local executable configuration, not an AI suggestion.
 
 - UVM: requires simulator with suitable UVM support, testbench, seeds, and log/coverage artifacts.
 - RustDV: optional Run RustDV VPI button invokes documented sim/run_rustdv.sh from an existing checkout. Both exit zero and REGRESSION: PASS are required for script_reported_pass; not independent signoff.
-- Satya: 'check' and UVM generation are supported. PSS behavioral conformance is explicitly incomplete according to Satya's own feature audit.
+- Satya: parsing, checks, solving, and six realization formats are available via the workbench or CLI. JSON scenario warnings or partial steps remain inconclusive; generated stimulus is not an executed test. PSS behavioral conformance is explicitly incomplete according to Satya's own feature audit.
 - DFT and UPF: require actual design, scan/power intent, EDA licenses and recorded test reports.
 - DRC/LVS/PEX and layout: require foundry PDK, technology/runset versions, design database and exception/waiver review.
 - Analog/AMS: requires SPICE/AMS simulator, extracted models, PVT corners and suitable design/testbenches.

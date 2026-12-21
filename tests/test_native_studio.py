@@ -109,7 +109,8 @@ def test_native_local_ai_panel_contains_discipline_and_validation_controls(nativ
     panel = tabs.aiPage
     for name in ("aiBackend", "aiEndpoint", "aiModel", "aiConnect",
                  "aiTestInference", "aiDiscipline", "aiTask", "aiGenerate",
-                 "aiCheckRtl", "aiCheckSatya", "aiSatyaUvm", "aiRustDv",
+                 "aiCheckRtl", "aiCheckSatya", "aiSatyaUvm", "aiSatyaModel",
+                 "aiSatyaOperation", "aiSatyaBackend", "aiSatyaRun", "aiRustDv",
                  "aiArtifactPreview", "aiEvidence", "aiEdaManifest",
                  "aiInspectEdaFlow", "aiRunEdaFlow", "aiRagManifest", "aiRagPreview"):
         assert panel.findChild(QtWidgets.QWidget, name), name

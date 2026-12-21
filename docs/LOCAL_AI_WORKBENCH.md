@@ -40,7 +40,7 @@ For an actual RTL simulation, enter a relative testbench path such as `tb/counte
 
 ## Optional open-source integrations
 
-**Satya** — <https://github.com/thejas235689/satya>. The executable is optional. The Workbench can run `satya check <model>` on a project-local `.pss`, `.psf`, or `.json` model, and can generate a UVM sequence with `satya gen <model> --backend uvm -o <temporary-file>`. The latter is **generated / unverified**, not proof of PSS semantics. Satya itself documents partial PSS coverage; refer to its behavioral feature audit, not only to its parsed feature matrix.
+**Satya** — <https://github.com/thejas235689/satya>. The executable is optional. See **Satya PSS tool controls** below for model checks, solving, and all six realization formats. Generated output is not proof of PSS semantics. Satya itself documents partial PSS coverage; refer to its behavioral feature audit, not only to its parsed feature matrix.
 
 **RustDV** — <https://github.com/rustdv/rustdv>. RustDV is a Rust verification framework with VPI simulator adapters, not a standalone PSS tool or an IEEE UVM implementation. The Workbench can run `cargo test --offline --locked` against an existing RustDV Cargo project directory under the current project root. **Cargo unit-test success is not DUT RTL simulation**. Use the RustDV documented simulator scripts separately for an actual HDL regression.
 
@@ -54,3 +54,31 @@ QT_QPA_PLATFORM=offscreen python3 -m pytest -q tests/test_native_studio.py
 ```
 
 These tests use a fake local model for prompt/response policy, plus a **real Icarus simulator** when installed. Full LLM output quality still requires an installed, running model on the engineer's Linux machine. Read `docs/LOCAL-MODEL.md` and run `wengold doctor --llm`.
+
+### Satya PSS tool controls
+
+Install the [Satya Rust binary](https://github.com/thejas235689/satya) on PATH.
+WENGOLD's acceptance workflow tests against Satya v0.88.0. In the workbench,
+use the **Satya PSS** row to enter a project-relative model and select an
+operation, realization, root action and seed. A `.psf` may list multiple
+`-pss` members, all confined to the selected project. Satya is optional;
+an absent binary reports unavailable, not pass.
+
+The same adapter works without a model server or desktop:
+
+```bash
+sh wengold.sh satya backends
+sh wengold.sh satya check verification/demo.pss
+sh wengold.sh satya solve verification/demo.pss --action test --seed 7
+sh wengold.sh satya gen verification/demo.pss --backend json --action test --seed 7
+```
+
+Generation supports `uvm`, `c`, `fw`, `bench`, `json`, and `trace`.
+The report contains the generated text preview, its full artifact SHA-256, and
+a truncation flag. Run Satya directly if a full artifact exceeds the preview.
+A successful parse or check means Satya accepted the input. Solver output is
+not a proof. An unresolved step, a reported constraint shortfall, a warning,
+or an empty scenario in generated JSON is marked **inconclusive**, with CLI
+exit code 3. Other generated outputs remain **unverified** until checked by
+independent downstream tools. This workflow does not run DUT stimulus or
+silicon benches, and it does not certify PSS language conformance.

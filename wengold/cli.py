@@ -1393,6 +1393,24 @@ def cmd_sv_agent(args) -> int:
     return 0
 
 
+def cmd_satya(args) -> int:
+    from .ai_workbench import satya_run
+
+    if args.operation not in ("demo", "backends") and not args.model:
+        print("wengold: satya: a project-relative model is required", file=sys.stderr)
+        return 2
+    try:
+        report = satya_run(args.root, args.model, args.operation, backend=args.backend,
+                           action=args.action, seed=args.seed)
+    except (OSError, ValueError) as exc:
+        print(f"wengold: satya: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(report, indent=2))
+    if report["status"] == "generated_inconclusive":
+        return 3
+    return 0 if report["ok"] else 1
+
+
 def main(argv=None) -> int:
     from . import __version__ as _version
     parser = argparse.ArgumentParser(prog="wengold",
@@ -1403,6 +1421,15 @@ def main(argv=None) -> int:
     parser.add_argument("--version", action="version",
                         version=f"wengold {_version}")
     sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("satya", help="run local Satya PSS and report bounded evidence")
+    p.add_argument("operation", choices=("parse", "check", "solve", "gen", "backends", "demo"))
+    p.add_argument("model", nargs="?", default="", help="project-relative .pss, .psf or .json")
+    p.add_argument("--root", default=".", help="project root")
+    p.add_argument("--backend", choices=("uvm", "c", "fw", "bench", "json", "trace"), default="uvm")
+    p.add_argument("--action", default="", help="root action for solve, generate or demo")
+    p.add_argument("--seed", type=int, default=1)
+    p.set_defaults(func=cmd_satya)
 
     p = sub.add_parser("multi-rag", help="inspect project-local retrieval context without a model")
     p.add_argument("path", nargs="?", default=".", help="project root")
