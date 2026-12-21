@@ -188,13 +188,13 @@ jobs:
       - name: Test waveform parsing, AXI4 decoding, and OTLP export
         env:
           PYTHONUTF8: "1"
-        run: |
-          python -m pytest -q -p no:cacheprovider \
-            tests/test_wave.py \
-            tests/test_wave_debug.py \
-            tests/test_wave_diff.py \
-            tests/test_axi4_telemetry.py \
-            tests/test_otel_telemetry.py --tb=short
+        run: >-
+          python -m pytest -q -p no:cacheprovider
+          tests/test_wave.py
+          tests/test_wave_debug.py
+          tests/test_wave_diff.py
+          tests/test_axi4_telemetry.py
+          tests/test_otel_telemetry.py --tb=short
 
   no-dependencies:
     name: runs with no packages / ${{ matrix.os }}
