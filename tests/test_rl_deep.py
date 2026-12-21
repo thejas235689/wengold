@@ -9,7 +9,8 @@ import random
 
 import pytest
 
-from wengold.learn.rl import Instance, OrderingEnv, evaluate, greedy_ratio
+from wengold.learn.rl import (Instance, OrderingEnv, evaluate, evaluate_random,
+                              greedy_ratio, random_policy)
 from wengold.learn.rl_deep import (ALGORITHMS, DQN, PPO, _softmax_col, compare,
                                    policy_loss_ppo, train_dqn, train_ppo)
 
@@ -71,14 +72,34 @@ EPISODES = 250
 
 @pytest.mark.parametrize("train_fn", [train_dqn, train_ppo])
 def test_a_trained_agent_beats_random(train_fn):
-    from wengold.learn.rl import random_policy
     train = [make(s) for s in range(24)]
     test = [make(700 + s) for s in range(8)]
     learned = evaluate(None, test, agent=train_fn(train, episodes=EPISODES, seed=0))
-    rnd = evaluate(random_policy, test)
+    # One random draw over eight instances can beat the trained policy by
+    # chance. Compare against a fixed ensemble rather than the process RNG.
+    rnd = evaluate_random(test, seed=0, trials=32)
     assert learned["mean_cost"] < rnd["mean_cost"], (
         f"{train_fn.__name__}: {learned['mean_cost']:.2f} vs random "
         f"{rnd['mean_cost']:.2f}")
+
+
+def test_random_baseline_uses_its_seed_not_global_state():
+    instances = [make(700 + i) for i in range(8)]
+    original = random.getstate()
+    try:
+        random.seed(28)
+        before = random.getstate()
+        first = evaluate(random_policy, instances, seed=2)
+        ensemble = evaluate_random(instances, seed=2)
+        assert random.getstate() == before
+        random.seed(184)
+        assert evaluate(random_policy, instances, seed=2) == first
+        assert evaluate_random(instances, seed=2) == ensemble
+        assert evaluate(random_policy, instances, seed=3) != first
+    finally:
+        random.setstate(original)
+    assert ensemble["n"] == len(instances)
+    assert ensemble["trials"] == 32
 
 
 def test_more_episodes_do_not_make_it_worse():
