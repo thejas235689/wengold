@@ -82,7 +82,7 @@ class QiskitBackend(Backend):
             # sampling a statevector would return one arbitrary branch.
             simulator = self._sim_type(method="density_matrix", seed_simulator=seed)
             qc.save_density_matrix()
-            compiled = self._transpile(qc, simulator)
+            compiled = self._transpile(qc, simulator, optimization_level=0)
             result = simulator.run(compiled, shots=1).result()
             density = np.asarray(result.data(compiled)["density_matrix"], dtype=np.complex128)
             probabilities = {
@@ -96,10 +96,13 @@ class QiskitBackend(Backend):
                 metadata={"method": "aer_reset_ensemble", "bit_order": "q[n-1]..q[0]"},
             )
 
+        # Aer returns bare arrays in its physical wire order. Higher-level
+        # transpilation can elide SWAPs into a final layout not applied to the
+        # saved array. Use the fully-connected simulator without that pass.
         simulator = self._sim_type(seed_simulator=seed)
         if not measured:
             qc.save_statevector()
-            compiled = self._transpile(qc, simulator)
+            compiled = self._transpile(qc, simulator, optimization_level=0)
             result = simulator.run(compiled, shots=1).result()
             state = np.asarray(result.get_statevector(compiled), dtype=np.complex128)
             encoded = [[float(a.real), float(a.imag)] for a in state]
@@ -115,7 +118,7 @@ class QiskitBackend(Backend):
                 metadata={"method": "aer_statevector", "bit_order": "q[n-1]..q[0]"},
             )
 
-        compiled = self._transpile(qc, simulator)
+        compiled = self._transpile(qc, simulator, optimization_level=0)
         counts = simulator.run(compiled, shots=shots).result().get_counts()
         normalized = {}
         for raw_key, value in counts.items():
