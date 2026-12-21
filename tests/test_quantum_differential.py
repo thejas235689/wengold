@@ -80,6 +80,43 @@ CASES = (
                                       Operation("swap", "SWAP", (0, 2)))),
         [0, 0, 0, 0, 1, 0, 0, 0], id="swap",
     ),
+    pytest.param(
+        # Coherent teleportation, with the two measurements and classical
+        # feed-forward represented as equivalent controlled corrections.
+        Circuit("teleport-plus-i", 3, (
+            Operation("prepare-h", "H", (0,)), Operation("prepare-s", "S", (0,)),
+            Operation("entangle-h", "H", (1,)), Operation("entangle-x", "CNOT", (2,), (1,)),
+            Operation("bell-x", "CNOT", (1,), (0,)), Operation("bell-h", "H", (0,)),
+            Operation("correct-x", "CNOT", (2,), (1,)), Operation("correct-z", "CZ", (0, 2)),
+        )),
+        [1 / math.sqrt(8)] * 4 + [1j / math.sqrt(8)] * 4, id="coherent-teleportation",
+    ),
+    pytest.param(
+        # Two-qubit QFT of |01>. The RZ/CNOT decomposition implements the
+        # controlled-phase up to one common global phase.
+        Circuit("qft-two", 2, (
+            Operation("basis", "X", (0,)), Operation("h1", "H", (1,)),
+            Operation("a", "RZ", (0,), params=(math.pi / 4,)),
+            Operation("b", "RZ", (1,), params=(math.pi / 4,)),
+            Operation("c", "CNOT", (1,), (0,)),
+            Operation("d", "RZ", (1,), params=(-math.pi / 4,)),
+            Operation("e", "CNOT", (1,), (0,)),
+            Operation("h0", "H", (0,)), Operation("reverse", "SWAP", (0, 1)),
+        )),
+        [0.5, 0.5j, -0.5, -0.5j], id="qft",
+    ),
+    pytest.param(
+        Circuit("grover-mark-11", 2, (
+            Operation("h0", "H", (0,)), Operation("h1", "H", (1,)),
+            Operation("oracle", "CZ", (0, 1)),
+            Operation("dh0", "H", (0,)), Operation("dh1", "H", (1,)),
+            Operation("x0", "X", (0,)), Operation("x1", "X", (1,)),
+            Operation("phase", "CZ", (0, 1)),
+            Operation("dx0", "X", (0,)), Operation("dx1", "X", (1,)),
+            Operation("uh0", "H", (0,)), Operation("uh1", "H", (1,)),
+        )),
+        [0, 0, 0, 1], id="grover",
+    ),
 )
 REQUIRED = set(os.environ.get("WENGOLD_REQUIRED_QUANTUM_BACKENDS", "").split(","))
 

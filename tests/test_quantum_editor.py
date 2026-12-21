@@ -111,3 +111,27 @@ def test_desktop_prevents_closing_during_quantum_job(tmp_path, monkeypatch):
     monkeypatch.setattr(studio, "has_running_jobs", lambda: False)
     assert window.close()
     app.processEvents()
+
+
+def test_density_visualizer_does_not_keep_stale_state_or_measurements():
+    pytest.importorskip("PyQt6")
+    pytest.importorskip("matplotlib")
+    from PyQt6 import QtWidgets
+    from quantum.ui.state_visualizer import build_state_visualizer
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    visualizer = build_state_visualizer(QtWidgets)
+    try:
+        visualizer.set_statevector([[1, 0], [0, 0]])
+        assert visualizer._amplitudes.rowCount() == 1
+        visualizer.set_probabilities({"0": 0.5, "1": 0.5})
+        visualizer.set_density_matrix([[[0.5, 0], [0, 0]], [[0, 0], [0.5, 0]]])
+        assert visualizer._amplitudes.rowCount() == 0
+        assert visualizer.tabs.currentWidget() is visualizer._density_canvas
+        assert len(visualizer._density.axes) == 2
+        visualizer.set_measurements({"1": 64})
+        assert visualizer._density.axes[0].get_title() == "No density matrix for this result"
+        assert "64 shots" in visualizer._summary.text()
+    finally:
+        visualizer.close()
+        app.processEvents()

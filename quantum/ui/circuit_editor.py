@@ -311,8 +311,12 @@ def build_editor(QtWidgets):
     angle_input.setDecimals(8)
     angle_input.setValue(pi / 2)
     angle_input.setSuffix(" rad")
+    wires_input = QtWidgets.QSpinBox()
+    wires_input.setRange(1, _MAX_EDITOR_QUBITS)
+    wires_input.setValue(3)
     for widget in (open_button, save_button, export_button, undo_button,
-                   redo_button, QtWidgets.QLabel("New rotation"), angle_input):
+                   redo_button, QtWidgets.QLabel("Wires"), wires_input,
+                   QtWidgets.QLabel("New rotation"), angle_input):
         file_controls.addWidget(widget)
     outer.addLayout(file_controls)
 
@@ -340,6 +344,7 @@ def build_editor(QtWidgets):
         state_visualizer.set_statevector = lambda state: None
         state_visualizer.set_measurements = lambda counts: None
         state_visualizer.set_probabilities = lambda probabilities: None
+        state_visualizer.set_density_matrix = lambda density: None
     tabs.addTab(state_visualizer, "State Visualizer")
     content.addWidget(tabs, 1)
     outer.addLayout(content, 1)
@@ -375,6 +380,8 @@ def build_editor(QtWidgets):
     def sync_history():
         undo_button.setEnabled(bool(undo_stack))
         redo_button.setEnabled(bool(redo_stack))
+        with QtCore.QSignalBlocker(wires_input):
+            wires_input.setValue(canvas.num_qubits)
 
     def stale_trace():
         root.debug_trace = None
@@ -398,7 +405,21 @@ def build_editor(QtWidgets):
         stale_trace()
         sync_history()
 
+    def resize_wires(count):
+        if any_worker_running() or any(
+                q >= count for item in canvas.operations for q in item["qubits"]):
+            status_label.setText("Cannot remove a wire that has gates or belongs to a running job.")
+            sync_history()
+            return
+        if count == canvas.num_qubits:
+            return
+        remember()
+        canvas.num_qubits = count
+        canvas.set_debug_operation(None)
+        sync_history()
+
     canvas.on_edit = remember
+    wires_input.valueChanged.connect(resize_wires)
     sync_history()
     undo_button.clicked.connect(lambda: restore_from(undo_stack, redo_stack))
     redo_button.clicked.connect(lambda: restore_from(redo_stack, undo_stack))
@@ -414,6 +435,7 @@ def build_editor(QtWidgets):
         if any_worker_running():
             raise ValueError("wait for the current quantum job before opening a circuit")
         canvas.set_circuit(_read_project(path))
+        sync_history()
         status_label.setText("Circuit opened.")
         tabs.setCurrentWidget(canvas)
 
@@ -459,12 +481,14 @@ def build_editor(QtWidgets):
         run_button.setEnabled(True)
         debug_button.setEnabled(True)
         open_button.setEnabled(True)
+        wires_input.setEnabled(True)
         canvas.setAcceptDrops(True)
         sync_history()
         worker.deleteLater()
 
     def protect_circuit():
         open_button.setEnabled(False)
+        wires_input.setEnabled(False)
         canvas.setAcceptDrops(False)
         undo_button.setEnabled(False)
         redo_button.setEnabled(False)
@@ -570,6 +594,8 @@ def build_editor(QtWidgets):
                 state_visualizer.set_measurements(result.counts)
             elif result.probabilities:
                 state_visualizer.set_probabilities(result.probabilities)
+                if result.density_matrix is not None:
+                    state_visualizer.set_density_matrix(result.density_matrix)
             tabs.setCurrentWidget(state_visualizer)
             duration = result.execution_time_ms
             duration_text = f"{duration:.2f} ms" if duration is not None else "time unavailable"
@@ -597,6 +623,7 @@ def build_editor(QtWidgets):
     root.has_running_jobs = any_worker_running
     root.open_circuit = open_path
     root.save_circuit = save_path
+    root.wires_input = wires_input
     root.undo_button = undo_button
     root.redo_button = redo_button
     root.canvas = canvas

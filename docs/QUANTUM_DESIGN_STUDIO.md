@@ -13,14 +13,15 @@ their insertion order. The angle control applies to new rotation gates. Undo
 and redo apply to edits or replacements in the current editor.
 
 The visualizer separates statevector amplitudes, reduced-state Bloch vectors,
-Q-sphere, measured counts, and exact ensemble probabilities. A mixed state is
+Q-sphere, measured counts, exact ensemble probabilities, and density magnitudes and phases. A mixed state is
 not presented as a pure statevector. Qiskit and Cirq use exact ensemble
-probabilities for unmeasured RESET on up to 10 qubits. The gate debugger
+probabilities for unmeasured RESET on up to 10 qubits. Density matrix results
+are exported for these circuits up to 8 qubits. The gate debugger
 currently traces unitary-only circuits, and refuses oversized replay workloads
 before running. Simulator results use basis order `q[n-1] ... q[0]`.
 
 The quantum CI runs reference and cross-provider checks for Bell/GHZ, relative
-phase, and asymmetric basis permutations. It checks both the source desktop
+phase, asymmetric basis permutations, coherent teleportation, QFT, and Grover. It checks both the source desktop
 and launchers installed outside the checkout.
 
 ```sh

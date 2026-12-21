@@ -4,7 +4,8 @@ import time
 import uuid
 import numpy as np
 
-from .base import Backend, BackendUnavailable, SimulationResult, validate_local_workload
+from .base import (Backend, BackendUnavailable, SimulationResult,
+                   encode_density_matrix, validate_local_workload)
 from quantum.core.circuit_ir import Circuit
 
 
@@ -92,6 +93,7 @@ class CirqBackend(Backend):
                 probabilities=probabilities,
                 execution_time_ms=(time.perf_counter() - start) * 1000,
                 metadata={"method": "cirq_reset_ensemble", "bit_order": "q[n-1]..q[0]"},
+                density_matrix=encode_density_matrix(density),
             )
 
         simulator = c.Simulator(dtype=np.complex128, seed=seed)

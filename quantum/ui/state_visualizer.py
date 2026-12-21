@@ -16,6 +16,8 @@ def build_state_visualizer(QtWidgets):
             self._bloch = Figure(figsize=(5, 4), tight_layout=True)
             self._qsphere = Figure(figsize=(5, 4), tight_layout=True)
             self._measurements = Figure(figsize=(5, 4), tight_layout=True)
+            self._density = Figure(figsize=(5, 4), tight_layout=True)
+            self._density_canvas = FigureCanvasQTAgg(self._density)
             self._bloch_canvas = FigureCanvasQTAgg(self._bloch)
             self._qsphere_canvas = FigureCanvasQTAgg(self._qsphere)
             self._measurement_canvas = FigureCanvasQTAgg(self._measurements)
@@ -29,6 +31,7 @@ def build_state_visualizer(QtWidgets):
             self._amplitudes.setHorizontalHeaderLabels(["Basis", "Real", "Imaginary", "Probability"])
             self._amplitudes.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
             tabs.addTab(self._amplitudes, "Amplitudes")
+            tabs.addTab(self._density_canvas, "Density matrix")
             self.tabs = tabs
             layout = QtWidgets.QVBoxLayout(self)
             layout.addWidget(self._summary)
@@ -46,6 +49,7 @@ def build_state_visualizer(QtWidgets):
             ax2.set_title("Basis states on Q-sphere")
             self._qsphere_canvas.draw()
             self._measurements.add_subplot(111).set_title("No measurement counts yet")
+            self._clear_density()
             self._measurement_canvas.draw()
 
         @staticmethod
@@ -71,7 +75,32 @@ def build_state_visualizer(QtWidgets):
                 figure.add_subplot(111).set_title("No pure-state vector for this result")
                 canvas.draw_idle()
 
+        def _clear_density(self):
+            self._density.clear()
+            self._density.add_subplot(111).set_title("No density matrix for this result")
+            self._density_canvas.draw_idle()
+
+        def set_density_matrix(self, density):
+            import numpy as np
+            entries = np.asarray(density, dtype=float)
+            matrix = entries[:, :, 0] + 1j * entries[:, :, 1]
+            self._density.clear()
+            mag = self._density.add_subplot(121)
+            phase = self._density.add_subplot(122)
+            magnitude = np.abs(matrix)
+            mag.imshow(magnitude, cmap="viridis", vmin=0, vmax=1)
+            phase.imshow(np.ma.masked_where(magnitude < 1e-12, np.angle(matrix)),
+                         cmap="twilight", vmin=-np.pi, vmax=np.pi)
+            mag.set_title("Magnitude")
+            phase.set_title("Phase (radians)")
+            for axes in (mag, phase):
+                axes.set_xlabel("Column basis index")
+                axes.set_ylabel("Row basis index")
+            self._density_canvas.draw_idle()
+            self.tabs.setCurrentWidget(self._density_canvas)
+
         def set_statevector(self, statevector):
+            self._clear_density()
             self._measurements.clear()
             self._measurements.add_subplot(111).set_title("No measurement counts for this statevector")
             self._measurement_canvas.draw_idle()
@@ -122,6 +151,7 @@ def build_state_visualizer(QtWidgets):
             )
 
         def _set_histogram(self, outcomes, *, exact):
+            self._clear_density()
             self._clear_state()
             self._measurements.clear()
             ax = self._measurements.add_subplot(111)

@@ -90,6 +90,11 @@ def test_entangled_reset_reports_exact_ensemble_not_one_trajectory(name):
         result = backend.run(circuit, seed=seed)
         assert result.statevector is None and result.shots is None
         assert result.probabilities == pytest.approx({"00": 0.5, "01": 0, "10": 0.5, "11": 0})
+        import numpy as np
+        entries = np.asarray(result.density_matrix)
+        assert entries.shape == (4, 4, 2)
+        assert entries[:, :, 0] == pytest.approx(np.diag([0.5, 0, 0.5, 0]))
+        assert entries[:, :, 1] == pytest.approx(np.zeros((4, 4)))
 
 @pytest.mark.parametrize("name", ["qiskit", "cirq"])
 def test_unmeasured_reset_rejects_oversized_density_matrix(name):
