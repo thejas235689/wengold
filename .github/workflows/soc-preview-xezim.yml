@@ -6,6 +6,9 @@ on:
     paths:
       - '.github/workflows/soc-preview-xezim.yml'
       - 'examples/soc_verification/**'
+      - 'examples/dv_workflow/rtl/counter4.sv'
+      - 'examples/dv_workflow/tb/counter4_uvm_tb.sv'
+      - 'tests/test_xezim.py'
       - 'tests/test_soc_verification_preview.py'
       - 'wengold/**'
   push:
@@ -13,6 +16,9 @@ on:
     paths:
       - '.github/workflows/soc-preview-xezim.yml'
       - 'examples/soc_verification/**'
+      - 'examples/dv_workflow/rtl/counter4.sv'
+      - 'examples/dv_workflow/tb/counter4_uvm_tb.sv'
+      - 'tests/test_xezim.py'
       - 'tests/test_soc_verification_preview.py'
       - 'wengold/**'
   workflow_dispatch:
@@ -28,6 +34,7 @@ jobs:
       # Immutable source revision of the annotated upstream 0.11.7 tag.
       XEZIM_REV: 76251c0944e711b69c714ae98bee1e0fe636d98d
       XEZIM_RUST: 1.100.0
+      ACCELLERA_UVM_REV: 78c06547a2a0a29b3dc9dcafae62b75b2ff61544
       CARGO_BUILD_JOBS: "2"
     steps:
       - uses: actions/checkout@v4
@@ -64,6 +71,24 @@ jobs:
           done
           python -m pip install 'pytest>=8,<9'
           python -m pytest -q tests/test_soc_verification_preview.py tests/test_xezim_evidence.py
+      - name: Require a real UVM positive and known-bad app-adapter regression
+        run: |
+          export WENGOLD_TEST_UVM_DIR="$RUNNER_TEMP/accellera-uvm"
+          git init "$WENGOLD_TEST_UVM_DIR"
+          git -C "$WENGOLD_TEST_UVM_DIR" fetch --no-tags --depth 1 https://github.com/accellera-official/uvm-core.git "$ACCELLERA_UVM_REV"
+          git -C "$WENGOLD_TEST_UVM_DIR" checkout --detach FETCH_HEAD
+          test "$(git -C "$WENGOLD_TEST_UVM_DIR" rev-parse HEAD)" = "$ACCELLERA_UVM_REV"
+          test -f "$WENGOLD_TEST_UVM_DIR/src/uvm_pkg.sv"
+          test -f "$WENGOLD_TEST_UVM_DIR/src/uvm_macros.svh"
+          command -v xezim
+          export UVM_JUNIT="$RUNNER_TEMP/xezim-uvm-junit.xml"
+          python -m pytest -q -rA --junitxml="$UVM_JUNIT" tests/test_xezim.py::test_real_xezim_runs_uvm_and_rejects_a_scoreboard_error
+          python - <<'PYXML'
+          from os import environ
+          from xml.etree import ElementTree
+          cases = ElementTree.parse(environ["UVM_JUNIT"]).findall(".//testcase")
+          assert len(cases) == 1 and not list(cases[0]), "the real UVM case must run and pass"
+          PYXML
       - name: Upload evidence bundle
         if: always()
         uses: actions/upload-artifact@v4
@@ -72,4 +97,5 @@ jobs:
           path: |
             ${{ runner.temp }}/soc-evidence/
             ${{ runner.temp }}/soc-evidence-relocated/
+            ${{ runner.temp }}/xezim-uvm-junit.xml
           if-no-files-found: warn
