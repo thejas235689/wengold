@@ -3,7 +3,6 @@
 Runs under QT_QPA_PLATFORM=offscreen without a window manager.
 """
 import os
-import sys
 
 import pytest
 
@@ -12,8 +11,8 @@ pytest.importorskip("PyQt6")
 
 
 @pytest.fixture()
-def native_window(tmp_path):
-    from PyQt6 import QtWidgets
+def native_window(tmp_path, desktop_qapplication):
+    from PyQt6 import QtCore
     from wengold.desktop import build_state
     from wengold.native import build_window
 
@@ -21,11 +20,14 @@ def native_window(tmp_path):
     (root / "rtl").mkdir()
     (root / "rtl" / "module.sv").write_text(
         "module module_a(input logic a, output logic q);\nassign q = a;\nendmodule\n")
-    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
+    app = desktop_qapplication
     window = build_window(build_state(str(root)))
     yield root, app, window
     window.close()
     window.workspace.jobs.shutdown()
+    window.deleteLater()
+    app.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
+    app.processEvents()
 
 
 def test_full_native_workspace_tabs_exist(native_window):

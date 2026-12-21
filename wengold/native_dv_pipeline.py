@@ -208,14 +208,15 @@ def make_dv_pipeline_tab(root, files, QtCore, QtGui, QtWidgets):
             role.setEnabled(False)
             state["results"].pop("dvAgent:" + values[1], None)
 
+        outcome = []
+
         def done():
-            state["busy"] = False
+            state.update(busy=False, thread=None, worker=None)
             if key == "dvAgent":
                 role.setEnabled(True)
             for pair in controls.values():
                 if isinstance(pair, dict):
                     pair["button"].setEnabled(True)
-            thread.quit()
 
         def ok(result):
             result_key = "dvAgent:" + result["role"] if key == "dvAgent" else key
@@ -235,18 +236,30 @@ def make_dv_pipeline_tab(root, files, QtCore, QtGui, QtWidgets):
                      else "HYPOTHESIS · confirm with independent tests")
             controls[key + "_status"].setText(label)
             banner.setText(key + ": " + run_status + " — not signoff")
-            done()
 
         def failed(message):
             output.setPlainText("FAILED / NO VALID EVIDENCE\n" + message)
             controls[key + "_status"].setText("FAILED · no checks credited")
             banner.setText(key + ": failed — no checks credited")
-            done()
 
-        worker.succeeded.connect(ok)
-        worker.failed.connect(failed)
+        def receive(renderer, result):
+            # Retain the sole live worker until the thread actually exits.
+            outcome.append((renderer, result))
+            thread.quit()
+
+        def release():
+            try:
+                if outcome:
+                    renderer, result = outcome.pop()
+                    renderer(result)
+            finally:
+                done()
+
+        worker.succeeded.connect(lambda result: receive(ok, result))
+        worker.failed.connect(lambda message: receive(failed, message))
         thread.started.connect(worker.run)
         thread.finished.connect(worker.deleteLater)
+        thread.finished.connect(release)
         thread.finished.connect(thread.deleteLater)
         thread.start()
 
@@ -263,11 +276,17 @@ def make_dv_pipeline_tab(root, files, QtCore, QtGui, QtWidgets):
                                   endpoint.text().strip(), model.text().strip()))
         state["thread"], state["worker"] = thread, worker
         worker.moveToThread(thread)
+        message_text = []
+
         def finished(message):
-            model_status.setText(message)
-            state["busy"] = False
-            check_model.setEnabled(True)
+            message_text.append(message)
             thread.quit()
+
+        def release():
+            if message_text:
+                model_status.setText(message_text[0])
+            state.update(busy=False, thread=None, worker=None)
+            check_model.setEnabled(True)
         worker.succeeded.connect(lambda result:
             finished("Model ready: " + result["model"] if
                      result["status"] in ("connected", "responding") else
@@ -276,6 +295,7 @@ def make_dv_pipeline_tab(root, files, QtCore, QtGui, QtWidgets):
         worker.failed.connect(lambda error: finished("Model unavailable: " + error))
         thread.started.connect(worker.run)
         thread.finished.connect(worker.deleteLater)
+        thread.finished.connect(release)
         thread.finished.connect(thread.deleteLater)
         thread.start()
 
