@@ -42,3 +42,72 @@ def test_quantum_editor_builds_offscreen():
     widget.canvas.set_debug_operation(None)
     widget.close()
     app.processEvents()
+
+
+def test_editor_preserves_execution_order_rotate_and_roundtrips(
+        tmp_path, monkeypatch):
+    pytest.importorskip("PyQt6")
+    from math import pi
+    from PyQt6 import QtWidgets
+    from quantum.core.circuit_ir import Circuit, Operation
+    from quantum.ui.circuit_editor import build_editor
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    widget = build_editor(QtWidgets)
+    try:
+        assert widget.canvas.place_gate("RX", 1, 4)
+        assert widget.canvas.place_gate("H", 0, 0)
+        assert [op.gate for op in widget.to_circuit().operations] == ["H", "RX"]
+        assert widget.to_circuit().operations[1].params == (pi / 2,)
+        widget.undo_button.click()
+        assert [op.gate for op in widget.to_circuit().operations] == ["RX"]
+        widget.redo_button.click()
+        assert [op.gate for op in widget.to_circuit().operations] == ["H", "RX"]
+
+        one = Circuit("one", 1, (Operation("m", "MEASURE", (0,), classical_bits=(1,)),),
+                      num_clbits=2, metadata={"label": "one wire"})
+        widget.canvas.set_circuit(one)
+        assert not widget.canvas.place_gate("CCX", 0, 0)
+        assert widget.to_circuit() == one
+        json_path = tmp_path / "circuit.json"
+        widget.save_circuit(json_path)
+        widget.undo_button.click()
+        assert widget.to_circuit().num_qubits == 3
+        widget.open_circuit(json_path)
+        assert widget.to_circuit() == one
+
+        qasm_path = tmp_path / "circuit.qasm"
+        widget.save_circuit(qasm_path, qasm=True)
+        widget.open_circuit(qasm_path)
+        assert widget.to_circuit().operations[0].classical_bits == (1,)
+        bad_path = tmp_path / "bad.qasm"
+        bad_path.write_text("OPENQASM 3.0; qubit[1] q; while (true) { x q[0]; }",
+                            encoding="utf-8")
+        before = widget.to_circuit()
+        with pytest.raises(ValueError):
+            widget.open_circuit(bad_path)
+        assert widget.to_circuit() == before
+    finally:
+        widget.close()
+        app.processEvents()
+
+
+def test_desktop_prevents_closing_during_quantum_job(tmp_path, monkeypatch):
+    pytest.importorskip("PyQt6")
+    from PyQt6 import QtWidgets
+    from wengold.desktop import build_state
+    from wengold.native import build_window
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    window = build_window(build_state(str(tmp_path)))
+    studio = window.workspace.quantumPage
+    assert studio.has_running_jobs() is False
+    messages = []
+    monkeypatch.setattr(QtWidgets.QMessageBox, "warning",
+                        lambda *_args: messages.append(_args[-1]))
+    monkeypatch.setattr(studio, "has_running_jobs", lambda: True)
+    assert window.close() is False
+    assert "Quantum Studio" in messages[-1]
+    monkeypatch.setattr(studio, "has_running_jobs", lambda: False)
+    assert window.close()
+    app.processEvents()

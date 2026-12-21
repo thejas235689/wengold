@@ -32,6 +32,7 @@ dev  = ["pytest>=8.0", "pytest-cov", "PyYAML>=6.0"]
 
 [project.scripts]
 wengold = "wengold.cli:main"
+wengold-quantum = "quantum_app:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,9 +1,37 @@
 """PyQt6 drag-and-drop quantum circuit editor and gate-by-gate debugger."""
 from __future__ import annotations
 
+import json
+from pathlib import Path
 import uuid
+from copy import deepcopy
+from math import isfinite, pi
 
 from quantum.core.circuit_ir import Circuit, Operation, validate_circuit
+from quantum.core.openqasm3 import export_openqasm3, import_openqasm3
+
+
+_MAX_EDITOR_QUBITS = 20
+_MAX_EDITOR_OPERATIONS = 512
+_MAX_DOCUMENT_BYTES = 2 * 1024 * 1024
+_ROTATIONS = {"RX", "RY", "RZ", "RXX", "RYY", "RZZ"}
+
+
+def _read_project(path):
+    path = Path(path)
+    with path.open("rb") as handle:
+        payload = handle.read(_MAX_DOCUMENT_BYTES + 1)
+    if len(payload) > _MAX_DOCUMENT_BYTES:
+        raise ValueError("circuit document exceeds 2 MiB")
+    source = payload.decode("utf-8")
+    if path.suffix.lower() == ".qasm":
+        return import_openqasm3(source, circuit_id=path.stem)
+    if path.suffix.lower() != ".json":
+        raise ValueError("select an OpenQASM .qasm or WENGOLD .json circuit")
+    document = json.loads(source)
+    if not isinstance(document, dict):
+        raise ValueError("circuit document must be a JSON object")
+    return Circuit.from_dict(document)
 
 
 def build_editor(QtWidgets):
@@ -46,6 +74,11 @@ def build_editor(QtWidgets):
             self.setAcceptDrops(True)
             self.num_qubits = 3
             self.operations = []
+            self.num_clbits = 3
+            self.circuit_id = "quantum-editor"
+            self.circuit_metadata = {}
+            self.angle = pi / 2
+            self.on_edit = lambda: None
             self.debug_operation_id = None
             self.setMinimumSize(650, 320)
             self.setSceneRect(0, 0, 980, 280)
@@ -79,19 +112,66 @@ def build_editor(QtWidgets):
             point = self.mapToScene(event.position().toPoint())
             anchor = max(0, min(self.num_qubits - 1, round((point.y() - 45) / 75)))
             column = max(0, round((point.x() - 100) / 95))
+            if self.place_gate(gate, anchor, column):
+                event.acceptProposedAction()
+            else:
+                event.ignore()
+
+        def place_gate(self, gate, anchor, column):
+            if (gate not in gate_arity or not 0 <= anchor < self.num_qubits
+                    or gate_arity[gate] > self.num_qubits
+                    or len(self.operations) >= _MAX_EDITOR_OPERATIONS):
+                return False
+            qubits = self._operands(gate, anchor)
+            occupied = {item["column"] for item in self.operations
+                        if set(qubits).intersection(item["qubits"])}
+            column = min(_MAX_EDITOR_OPERATIONS, max(0, column))
+            while column in occupied:
+                column += 1
+            self.on_edit()
             self.operations.append({
-                "id": uuid.uuid4().hex, "gate": gate,
-                "qubits": self._operands(gate, anchor), "column": column,
+                "id": uuid.uuid4().hex, "gate": gate, "qubits": qubits,
+                "column": column, "params": (self.angle,) if gate in _ROTATIONS else (),
             })
+            if gate == "MEASURE":
+                self.num_clbits = max(self.num_clbits, anchor + 1)
             self.debug_operation_id = None
             self.render_circuit()
-            event.acceptProposedAction()
+            return True
+
+        def capture(self):
+            return self.num_qubits, self.num_clbits, self.circuit_id, deepcopy(
+                (self.operations, self.circuit_metadata))
+
+        def restore(self, snapshot):
+            self.num_qubits, self.num_clbits, self.circuit_id, data = snapshot
+            self.operations, self.circuit_metadata = deepcopy(data)
+            self.set_debug_operation(None)
+
+        def set_circuit(self, circuit):
+            if (circuit.num_qubits > _MAX_EDITOR_QUBITS
+                    or len(circuit.operations) > _MAX_EDITOR_OPERATIONS):
+                raise ValueError("editor limit: 20 qubits and 512 operations")
+            validate_circuit(circuit)
+            operations = [{
+                "id": op.id, "gate": op.gate.upper(), "column": i,
+                "qubits": [*op.controls, *op.targets], "op": op,
+            } for i, op in enumerate(circuit.operations)]
+            self.on_edit()
+            self.operations = operations
+            self.num_qubits = circuit.num_qubits
+            self.num_clbits = circuit.num_clbits
+            self.circuit_id = circuit.circuit_id
+            self.circuit_metadata = deepcopy(circuit.metadata)
+            self.set_debug_operation(None)
 
         def to_circuit(self):
             operations = []
-            for item in self.operations:
+            for item in sorted(self.operations, key=lambda entry: entry["column"]):
                 gate, qubits = item["gate"], item["qubits"]
-                if gate == "CNOT":
+                if "op" in item:
+                    op = deepcopy(item["op"])
+                elif gate == "CNOT":
                     op = Operation(item["id"], gate, targets=(qubits[1],), controls=(qubits[0],))
                 elif gate == "CCX":
                     op = Operation(item["id"], gate, targets=(qubits[2],),
@@ -105,10 +185,13 @@ def build_editor(QtWidgets):
                     op = Operation(item["id"], gate, targets=(qubits[0],),
                                    classical_bits=(qubits[0],))
                 else:
-                    op = Operation(item["id"], gate, targets=(qubits[0],))
+                    params = item.get("params", ())
+                    if any(not isfinite(value) for value in params):
+                        raise ValueError("rotation angle must be finite")
+                    op = Operation(item["id"], gate, targets=(qubits[0],), params=params)
                 operations.append(op)
-            circuit = Circuit("quantum-editor", self.num_qubits, tuple(operations),
-                              num_clbits=self.num_qubits)
+            circuit = Circuit(self.circuit_id, self.num_qubits, tuple(operations),
+                              num_clbits=self.num_clbits, metadata=deepcopy(self.circuit_metadata))
             validate_circuit(circuit)
             return circuit
 
@@ -118,22 +201,27 @@ def build_editor(QtWidgets):
 
         def render_circuit(self):
             self.scene.clear()
+            width = max(980, 200 + 95 * max((item["column"] for item in self.operations), default=0))
+            self.setSceneRect(0, 0, width, max(280, 85 + 75 * (self.num_qubits - 1)))
             for qubit in range(self.num_qubits):
                 y = 45 + qubit * 75
                 self.scene.addText(f"q[{qubit}]").setPos(8, y - 13)
-                self.scene.addLine(65, y, 950, y)
+                self.scene.addLine(65, y, width - 30, y)
             for item in self.operations:
                 x = 100 + item["column"] * 95
                 gate, qubits = item["gate"], item["qubits"]
                 ys = [45 + q * 75 for q in qubits]
                 if len(ys) > 1:
                     self.scene.addLine(x, min(ys), x, max(ys))
-                if gate == "CNOT":
+                if gate in ("CNOT", "CX", "CZ"):
                     self.scene.addEllipse(x - 5, ys[0] - 5, 10, 10)
-                    self.scene.addEllipse(x - 11, ys[1] - 11, 22, 22)
-                    self.scene.addLine(x - 8, ys[1], x + 8, ys[1])
-                    self.scene.addLine(x, ys[1] - 8, x, ys[1] + 8)
-                elif gate == "CCX":
+                    if gate == "CZ":
+                        self.scene.addEllipse(x - 5, ys[1] - 5, 10, 10)
+                    else:
+                        self.scene.addEllipse(x - 11, ys[1] - 11, 22, 22)
+                        self.scene.addLine(x - 8, ys[1], x + 8, ys[1])
+                        self.scene.addLine(x, ys[1] - 8, x, ys[1] + 8)
+                elif gate in ("CCX", "TOFFOLI"):
                     for y in ys[:2]:
                         self.scene.addEllipse(x - 5, y - 5, 10, 10)
                     self.scene.addEllipse(x - 11, ys[2] - 11, 22, 22)
@@ -212,6 +300,21 @@ def build_editor(QtWidgets):
     controls.addWidget(run_button)
     controls.addWidget(debug_button)
     outer.addLayout(controls)
+    file_controls = QtWidgets.QHBoxLayout()
+    open_button = QtWidgets.QPushButton("Open circuit…")
+    save_button = QtWidgets.QPushButton("Save JSON…")
+    export_button = QtWidgets.QPushButton("Export OpenQASM…")
+    undo_button = QtWidgets.QPushButton("Undo")
+    redo_button = QtWidgets.QPushButton("Redo")
+    angle_input = QtWidgets.QDoubleSpinBox()
+    angle_input.setRange(-10000, 10000)
+    angle_input.setDecimals(8)
+    angle_input.setValue(pi / 2)
+    angle_input.setSuffix(" rad")
+    for widget in (open_button, save_button, export_button, undo_button,
+                   redo_button, QtWidgets.QLabel("New rotation"), angle_input):
+        file_controls.addWidget(widget)
+    outer.addLayout(file_controls)
 
     content = QtWidgets.QHBoxLayout()
     palette = QtWidgets.QVBoxLayout()
@@ -220,6 +323,7 @@ def build_editor(QtWidgets):
         palette.addWidget(GateButton(gate))
     palette.addStretch(1)
     canvas = CircuitCanvas()
+    angle_input.valueChanged.connect(lambda value: setattr(canvas, "angle", value))
     content.addLayout(palette)
 
     tabs = QtWidgets.QTabWidget()
@@ -235,6 +339,7 @@ def build_editor(QtWidgets):
         ))
         state_visualizer.set_statevector = lambda state: None
         state_visualizer.set_measurements = lambda counts: None
+        state_visualizer.set_probabilities = lambda probabilities: None
     tabs.addTab(state_visualizer, "State Visualizer")
     content.addWidget(tabs, 1)
     outer.addLayout(content, 1)
@@ -263,7 +368,106 @@ def build_editor(QtWidgets):
     root.debug_trace = None
 
     def any_worker_running():
-        return any(worker.isRunning() for worker in root._workers)
+        return bool(root._workers)
+
+    undo_stack, redo_stack = [], []
+
+    def sync_history():
+        undo_button.setEnabled(bool(undo_stack))
+        redo_button.setEnabled(bool(redo_stack))
+
+    def stale_trace():
+        root.debug_trace = None
+        step_slider.setEnabled(False)
+        previous_button.setEnabled(False)
+        next_button.setEnabled(False)
+        debug_summary.setText("Build a trace to inspect the current circuit.")
+
+    def remember():
+        undo_stack.append(canvas.capture())
+        del undo_stack[:-32]
+        redo_stack.clear()
+        sync_history()
+        stale_trace()
+
+    def restore_from(source, destination):
+        if any_worker_running() or not source:
+            return
+        destination.append(canvas.capture())
+        canvas.restore(source.pop())
+        stale_trace()
+        sync_history()
+
+    canvas.on_edit = remember
+    sync_history()
+    undo_button.clicked.connect(lambda: restore_from(undo_stack, redo_stack))
+    redo_button.clicked.connect(lambda: restore_from(redo_stack, undo_stack))
+    shortcuts = []
+    for key, callback in ((QtGui.QKeySequence.StandardKey.Undo, undo_button.click),
+                          (QtGui.QKeySequence.StandardKey.Redo, redo_button.click)):
+        shortcut = QtGui.QShortcut(QtGui.QKeySequence(key), root)
+        shortcut.activated.connect(callback)
+        shortcuts.append(shortcut)
+    root._edit_shortcuts = shortcuts
+
+    def open_path(path):
+        if any_worker_running():
+            raise ValueError("wait for the current quantum job before opening a circuit")
+        canvas.set_circuit(_read_project(path))
+        status_label.setText("Circuit opened.")
+        tabs.setCurrentWidget(canvas)
+
+    def save_path(path, *, qasm=False):
+        circuit = canvas.to_circuit()
+        text = export_openqasm3(circuit) if qasm else circuit.to_json()
+        result = Path(path)
+        save_file = QtCore.QSaveFile(str(result))
+        if not save_file.open(QtCore.QIODevice.OpenModeFlag.WriteOnly):
+            raise OSError(save_file.errorString())
+        encoded = (text.rstrip() + "\n").encode("utf-8")
+        if save_file.write(encoded) != len(encoded):
+            save_file.cancelWriting()
+            raise OSError(save_file.errorString())
+        if not save_file.commit():
+            raise OSError(save_file.errorString())
+        status_label.setText("Circuit saved.")
+
+    def choose_file(save=False, qasm=False):
+        if save:
+            extension = ".qasm" if qasm else ".json"
+            path, _ = QtWidgets.QFileDialog.getSaveFileName(
+                root, "Save quantum circuit", f"circuit{extension}",
+                "OpenQASM (*.qasm)" if qasm else "Circuit projects (*.json)")
+            if path and not Path(path).suffix:
+                path += extension
+        else:
+            path, _ = QtWidgets.QFileDialog.getOpenFileName(
+                root, "Open quantum circuit", "", "Circuit files (*.json *.qasm)")
+        if not path:
+            return
+        try:
+            save_path(path, qasm=qasm) if save else open_path(path)
+        except (OSError, ValueError) as exc:
+            status_label.setText(f"Circuit file error: {exc}")
+
+    open_button.clicked.connect(lambda: choose_file())
+    save_button.clicked.connect(lambda: choose_file(save=True))
+    export_button.clicked.connect(lambda: choose_file(save=True, qasm=True))
+
+    def finish_job(worker):
+        root._workers.remove(worker)
+        run_button.setEnabled(True)
+        debug_button.setEnabled(True)
+        open_button.setEnabled(True)
+        canvas.setAcceptDrops(True)
+        sync_history()
+        worker.deleteLater()
+
+    def protect_circuit():
+        open_button.setEnabled(False)
+        canvas.setAcceptDrops(False)
+        undo_button.setEnabled(False)
+        redo_button.setEnabled(False)
 
     def show_debug_step(step):
         trace = root.debug_trace
@@ -312,6 +516,7 @@ def build_editor(QtWidgets):
         run_button.setEnabled(False)
         step_slider.setEnabled(False)
         status_label.setText(f"Building gate-by-gate trace on {backend_combo.currentText()}…")
+        protect_circuit()
         worker = DebugWorker(backend_combo.currentData(), circuit)
 
         def trace_ready(trace):
@@ -334,11 +539,7 @@ def build_editor(QtWidgets):
 
         worker.trace_ready.connect(trace_ready)
         worker.failed.connect(trace_failed)
-        worker.finished.connect(lambda: (
-            debug_button.setEnabled(True),
-            run_button.setEnabled(True),
-            root._workers.remove(worker) if worker in root._workers else None
-        ))
+        worker.finished.connect(lambda: finish_job(worker))
         root._workers.append(worker)
         worker.start()
 
@@ -355,6 +556,7 @@ def build_editor(QtWidgets):
         run_button.setEnabled(False)
         debug_button.setEnabled(False)
         status_label.setText(f"Running on {backend_combo.currentText()}…")
+        protect_circuit()
 
         def show_result(result):
             root.debug_trace = None
@@ -366,10 +568,13 @@ def build_editor(QtWidgets):
                 state_visualizer.set_statevector(result.statevector)
             elif result.counts:
                 state_visualizer.set_measurements(result.counts)
+            elif result.probabilities:
+                state_visualizer.set_probabilities(result.probabilities)
             tabs.setCurrentWidget(state_visualizer)
             duration = result.execution_time_ms
             duration_text = f"{duration:.2f} ms" if duration is not None else "time unavailable"
-            shot_text = str(result.shots) if result.shots is not None else "statevector"
+            shot_text = (f"{result.shots} shots" if result.shots is not None else
+                         "statevector" if result.statevector is not None else "probabilities only")
             status_label.setText(
                 f"{result.backend} {result.status} · {duration_text} · {shot_text}"
             )
@@ -379,11 +584,7 @@ def build_editor(QtWidgets):
 
         worker.result_ready.connect(show_result)
         worker.failed.connect(show_error)
-        worker.finished.connect(lambda: (
-            run_button.setEnabled(True),
-            debug_button.setEnabled(True),
-            root._workers.remove(worker) if worker in root._workers else None
-        ))
+        worker.finished.connect(lambda: finish_job(worker))
         root._workers.append(worker)
         worker.start()
 
@@ -393,6 +594,11 @@ def build_editor(QtWidgets):
     next_button.clicked.connect(lambda: move_step(1))
     step_slider.valueChanged.connect(on_slider_changed)
 
+    root.has_running_jobs = any_worker_running
+    root.open_circuit = open_path
+    root.save_circuit = save_path
+    root.undo_button = undo_button
+    root.redo_button = redo_button
     root.canvas = canvas
     root.to_circuit = canvas.to_circuit
     root.state_visualizer = state_visualizer

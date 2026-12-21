@@ -67,3 +67,13 @@ def test_debug_snapshot_index_is_checked():
     trace = build_debug_trace(Circuit("empty", 1), FakeStatevectorBackend())
     with pytest.raises(IndexError):
         trace.snapshot(1)
+
+
+def test_debug_trace_rejects_unbounded_work_before_launch():
+    for circuit in (Circuit("wide", 60), Circuit("long", 1, tuple(
+            Operation(str(i), "H", (0,)) for i in range(257))),
+            Circuit("many-snapshots", 20)):
+        backend = FakeStatevectorBackend()
+        with pytest.raises(QuantumDebugError, match="budget"):
+            build_debug_trace(circuit, backend)
+        assert backend.prefixes == []

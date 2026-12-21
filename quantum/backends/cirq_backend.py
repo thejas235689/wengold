@@ -2,9 +2,10 @@
 from __future__ import annotations
 import time
 import uuid
+import numpy as np
 
-from .base import Backend, BackendUnavailable, SimulationResult
-from quantum.core.circuit_ir import Circuit, validate_circuit
+from .base import Backend, BackendUnavailable, SimulationResult, validate_local_workload
+from quantum.core.circuit_ir import Circuit
 
 
 class CirqBackend(Backend):
@@ -27,9 +28,13 @@ class CirqBackend(Backend):
         }
 
     def run(self, circuit: Circuit, *, shots: int = 1024, seed: int | None = None):
-        validate_circuit(circuit)
+        validate_local_workload(circuit, shots)
         if shots < 1:
             raise ValueError("shots must be positive")
+        measured = any(op.gate.upper() == "MEASURE" for op in circuit.operations)
+        exact_reset = not measured and any(op.gate.upper() == "RESET" for op in circuit.operations)
+        if exact_reset and circuit.num_qubits > 10:
+            raise BackendUnavailable("Exact unmeasured RESET is limited to 10 qubits")
         c = self.cirq
         qubits = [c.LineQubit(i) for i in range(circuit.num_qubits)]
         operations = []
@@ -70,7 +75,26 @@ class CirqBackend(Backend):
 
         circuit_obj = c.Circuit(operations)
         start = time.perf_counter()
-        simulator = c.Simulator(seed=seed)
+        # Cirq treats the first qubit in qubit_order as the most significant.
+        # Use this order for the state itself, not just for probability labels.
+        canonical_order = list(reversed(qubits))
+        if exact_reset:
+            # Reset of an entangled qubit is a channel, not one pure trajectory.
+            density = c.DensityMatrixSimulator(dtype=np.complex128, seed=seed).simulate(
+                circuit_obj, qubit_order=canonical_order,
+            ).final_density_matrix
+            probabilities = {
+                format(index, f"0{circuit.num_qubits}b"): float(probability)
+                for index, probability in enumerate(np.diag(density).real)
+            }
+            return SimulationResult(
+                uuid.uuid4().hex, self.name, "COMPLETED", None,
+                probabilities=probabilities,
+                execution_time_ms=(time.perf_counter() - start) * 1000,
+                metadata={"method": "cirq_reset_ensemble", "bit_order": "q[n-1]..q[0]"},
+            )
+
+        simulator = c.Simulator(dtype=np.complex128, seed=seed)
         if measurement_keys:
             result = simulator.run(circuit_obj, repetitions=shots)
             counts: dict[str, int] = {}
@@ -91,10 +115,10 @@ class CirqBackend(Backend):
                 metadata={"method": "cirq_sampling", "bit_order": "c[n-1]..c[0]"},
             )
 
-        state = simulator.simulate(circuit_obj, qubit_order=qubits).final_state_vector
+        state = simulator.simulate(circuit_obj, qubit_order=canonical_order).final_state_vector
         encoded = [[float(a.real), float(a.imag)] for a in state]
         probabilities = {
-            format(index, f"0{circuit.num_qubits}b")[::-1]: float(abs(amplitude) ** 2)
+            format(index, f"0{circuit.num_qubits}b"): float(abs(amplitude) ** 2)
             for index, amplitude in enumerate(state)
         }
         probability_sum = sum(probabilities.values())

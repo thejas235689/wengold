@@ -7,6 +7,9 @@ on:
       - 'quantum_app.py'
       - 'wengold/native_studio.py'
       - 'pyproject.toml'
+      - 'linux/install.sh'
+      - 'linux/uninstall.sh'
+      - 'linux/build-deb.sh'
       - 'tests/test_quantum_*.py'
       - '.github/workflows/quantum-smoke.yml'
   push:
@@ -16,6 +19,9 @@ on:
       - 'quantum_app.py'
       - 'wengold/native_studio.py'
       - 'pyproject.toml'
+      - 'linux/install.sh'
+      - 'linux/uninstall.sh'
+      - 'linux/build-deb.sh'
       - 'tests/test_quantum_*.py'
       - '.github/workflows/quantum-smoke.yml'
 
@@ -47,7 +53,10 @@ jobs:
           python-version: '3.11'
       - run: python -m pip install --upgrade pip
       - run: python -m pip install -e '.[dev,quantum]'
-      - run: python -m pytest -q tests/test_quantum_ir.py tests/test_quantum_backends.py tests/test_quantum_openqasm3.py tests/test_quantum_visualization.py tests/test_quantum_quest_bridge.py tests/test_quantum_debugger.py
+      - name: Test installed Qiskit and Cirq adapters and differential circuits
+        env:
+          WENGOLD_REQUIRED_QUANTUM_BACKENDS: qiskit,cirq
+        run: python -m pytest -q tests/test_quantum_ir.py tests/test_quantum_backends.py tests/test_quantum_openqasm3.py tests/test_quantum_visualization.py tests/test_quantum_quest_bridge.py tests/test_quantum_debugger.py tests/test_quantum_differential.py
 
   quest-native-cpu:
     runs-on: ubuntu-latest
@@ -82,7 +91,75 @@ jobs:
           print("one-qubit |0>:", _quest_bridge.run_statevector(1, []))
           print("Hadamard:", _quest_bridge.run_statevector(1, [("H", [0], [], 0.0)]))
           PY
-      - name: Test QuEST CPU backend against Bell and bit-order reference
+      - name: Test QuEST CPU backend, including three-backend differential circuits
         env:
           LD_LIBRARY_PATH: ${{ runner.temp }}/quest-prefix/quest/lib
-        run: python -m pytest -vv -s tests/test_quantum_quest_bridge.py
+          WENGOLD_REQUIRED_QUANTUM_BACKENDS: qiskit,cirq,quest
+        run: python -m pytest -vv -s tests/test_quantum_quest_bridge.py tests/test_quantum_differential.py
+
+  quantum-installed-packages:
+    runs-on: ubuntu-latest
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install Qt runtime dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libegl1 libgl1 libopengl0 libxkbcommon-x11-0 libxcb-cursor0 python3-pyqt6
+          python -m pip install 'PyQt6>=6.6,<7'
+      - name: Build and install the non-editable wheel
+        run: |
+          python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/wheels" .
+          python -m venv --system-site-packages "$RUNNER_TEMP/quantum-venv"
+          "$RUNNER_TEMP/quantum-venv/bin/python" -m pip install "$RUNNER_TEMP"/wheels/wengold-*.whl
+      - name: Install the per-user and Debian packages
+        run: |
+          WENGOLD_PYTHON="$(command -v python)" sh linux/install.sh --prefix "$RUNNER_TEMP/package with spaces"
+          OUT="$RUNNER_TEMP/debs" sh linux/build-deb.sh
+          sudo apt-get install -y "$RUNNER_TEMP"/debs/wengold_*_all.deb
+      - name: Launch all installed forms outside the checkout
+        working-directory: ${{ runner.temp }}
+        run: |
+          unset PYTHONPATH
+          "$RUNNER_TEMP/quantum-venv/bin/wengold-quantum" --screenshot wheel.png
+          "$RUNNER_TEMP/package with spaces/bin/wengold-quantum" --screenshot manual.png
+          PATH=/usr/bin:/bin /usr/bin/wengold-quantum --screenshot deb.png
+          cat > "$RUNNER_TEMP/check_quantum_tab.py" <<'PY'
+          import sys
+          from pathlib import Path
+          from PyQt6 import QtWidgets
+          import quantum_app
+          from wengold.desktop import build_state
+          from wengold.native import build_window
+
+          assert Path(quantum_app.__file__).resolve().is_relative_to(Path(sys.argv[1]).resolve())
+          app = QtWidgets.QApplication([])
+          project = Path.cwd() / "packaging-smoke-project"
+          project.mkdir(exist_ok=True)
+          (project / "top.sv").write_text("module top; endmodule\n")
+          window = build_window(build_state(str(project)))
+          tabs = window.workspace
+          matches = [i for i in range(tabs.count()) if tabs.tabText(i) == "Quantum Studio"]
+          assert len(matches) == 1, [tabs.tabText(i) for i in range(tabs.count())]
+          tabs.setCurrentIndex(matches[0])
+          assert tabs.currentWidget().findChild(QtWidgets.QGraphicsView) is not None
+          window.close()
+          PY
+          "$RUNNER_TEMP/quantum-venv/bin/python" "$RUNNER_TEMP/check_quantum_tab.py" "$RUNNER_TEMP/quantum-venv"
+          prefix="$RUNNER_TEMP/package with spaces"
+          PYTHONPATH="$prefix/share/wengold" python "$RUNNER_TEMP/check_quantum_tab.py" "$prefix/share/wengold"
+          PYTHONPATH=/usr/share/wengold /usr/bin/python3 "$RUNNER_TEMP/check_quantum_tab.py" /usr/share/wengold
+          python - <<'PY'
+          from pathlib import Path
+          for name in ("wheel", "manual", "deb"):
+              p = Path(f"{name}.png")
+              assert p.stat().st_size > 1000 and p.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"), p
+          PY
+          cd "$GITHUB_WORKSPACE"
+          sh linux/uninstall.sh --prefix "$RUNNER_TEMP/package with spaces"
+          test ! -e "$RUNNER_TEMP/package with spaces/bin/wengold-quantum"
+          test ! -L "$RUNNER_TEMP/package with spaces/bin/wengold-quantum"

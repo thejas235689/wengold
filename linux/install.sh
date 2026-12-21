@@ -135,8 +135,8 @@ if [ "$CHECK" = 1 ]; then
 fi
 
 # ---- the package itself --------------------------------------------------
-if [ ! -d "$REPO/$APP" ]; then
-    fail "no $APP/ package next to linux/ — run this from a checkout of the repo"
+if [ ! -d "$REPO/$APP" ] || [ ! -d "$REPO/quantum" ] || [ ! -f "$REPO/quantum_app.py" ]; then
+    fail "WENGOLD and Quantum Studio source files must be next to linux/ — run this from a complete checkout"
 fi
 mkdir -p "$LIB"
 # copy rather than symlink: a symlink into the checkout breaks the moment the
@@ -144,6 +144,9 @@ mkdir -p "$LIB"
 # traceback instead of saying what happened
 rm -rf "$LIB/$APP"
 cp -R "$REPO/$APP" "$LIB/$APP"
+rm -rf "$LIB/quantum"
+cp -R "$REPO/quantum" "$LIB/quantum"
+cp "$REPO/quantum_app.py" "$LIB/quantum_app.py"
 say "package -> $LIB/$APP"
 
 # ---- the launcher --------------------------------------------------------
@@ -154,6 +157,9 @@ if ! mkdir -p "$BIN"; then
 fi
 if [ -d "$BIN/$APP" ]; then
     fail "$BIN/$APP is a DIRECTORY, not an executable; move or remove that directory before installing"
+fi
+if [ -d "$BIN/$APP-quantum" ]; then
+    fail "$BIN/$APP-quantum is a DIRECTORY, not an executable; move it before installing"
 fi
 if [ -e "$BIN/$APP" ] && [ ! -f "$BIN/$APP" ]; then
     fail "$BIN/$APP exists but is not a regular file; move it before installing"
@@ -173,7 +179,10 @@ if ! cat > "$LAUNCH_TMP" <<'LAUNCHER'
 #!/bin/sh
 # WENGOLD installed command-line launcher. GUI: wengold desktop --native
 export PYTHONPATH="@LIB@${PYTHONPATH:+:$PYTHONPATH}"
-exec "@PY@" -m wengold.cli "$@"
+case "${0##*/}" in
+    wengold-quantum) exec "@PY@" -m quantum_app "$@" ;;
+    *) exec "@PY@" -m wengold.cli "$@" ;;
+esac
 LAUNCHER
 then
     fail "cannot write temporary launcher in $BIN (filesystem full or permissions)"
@@ -193,6 +202,7 @@ chmod 0755 "$LAUNCH_TMP" || fail "cannot make launcher executable at $BIN"
 mv -f "$LAUNCH_TMP" "$BIN/$APP" || fail "cannot replace $BIN/$APP; check permissions and ownership"
 trap - EXIT HUP INT TERM
 say "launcher -> $BIN/$APP"
+ln -sfn "$APP" "$BIN/$APP-quantum" || fail "cannot install $BIN/$APP-quantum; check permissions and ownership"
 # ---- icon and desktop entry ---------------------------------------------
 mkdir -p "$APPS" "$ICONS"
 cp "$HERE/wengold.svg" "$ICONS/$APP.svg"

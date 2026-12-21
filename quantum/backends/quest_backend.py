@@ -11,8 +11,8 @@ import time
 import uuid
 import numpy as np
 
-from .base import Backend, BackendUnavailable, SimulationResult
-from quantum.core.circuit_ir import Circuit, validate_circuit
+from .base import Backend, BackendUnavailable, SimulationResult, validate_local_workload
+from quantum.core.circuit_ir import Circuit
 
 try:
     from . import _quest_bridge
@@ -46,7 +46,7 @@ class QuESTBackend(Backend):
         }
 
     def run(self, circuit: Circuit, *, shots: int = 1024, seed: int | None = None):
-        validate_circuit(circuit)
+        validate_local_workload(circuit, shots)
         if shots < 1:
             raise ValueError("shots must be positive")
 

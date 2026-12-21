@@ -22,10 +22,11 @@ fi
 removed=0
 for p in \
     "$PREFIX/bin/$APP" \
+    "$PREFIX/bin/$APP-quantum" \
     "$PREFIX/share/applications/$APP.desktop" \
     "$PREFIX/share/icons/hicolor/scalable/apps/$APP.svg"
 do
-    if [ -e "$p" ]; then rm -f "$p"; printf '  removed %s\n' "$p"; removed=$((removed+1)); fi
+    if [ -e "$p" ] || [ -L "$p" ]; then rm -f "$p"; printf '  removed %s\n' "$p"; removed=$((removed+1)); fi
 done
 
 # The isolated desktop installer owns this dedicated environment.
