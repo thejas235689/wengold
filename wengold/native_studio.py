@@ -439,6 +439,7 @@ def make_studio_tabs(state, QtCore, QtGui, QtWidgets, parent=None):
         quantum_notice.setWordWrap(True)
         quantum_layout.addWidget(quantum_notice)
         tabs.addTab(quantum_page, "Quantum Studio (Unavailable)")
+    tabs.quantumPage = quantum_page
 
     # Durable queue: multiple external worker processes can claim transactionally.
     from .studio_durable import DurableQueue

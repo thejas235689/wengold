@@ -4,8 +4,9 @@ import time
 import uuid
 import numpy as np
 
-from .base import Backend, BackendUnavailable, SimulationResult
-from quantum.core.circuit_ir import Circuit, validate_circuit
+from .base import (Backend, BackendUnavailable, SimulationResult,
+                   encode_density_matrix, validate_local_workload)
+from quantum.core.circuit_ir import Circuit
 
 
 class QiskitBackend(Backend):
@@ -34,11 +35,14 @@ class QiskitBackend(Backend):
         }
 
     def run(self, circuit: Circuit, *, shots: int = 1024, seed: int | None = None):
-        validate_circuit(circuit)
+        validate_local_workload(circuit, shots)
         if shots < 1:
             raise ValueError("shots must be positive")
         start = time.perf_counter()
         measured = any(op.gate.upper() == "MEASURE" for op in circuit.operations)
+        exact_reset = not measured and any(op.gate.upper() == "RESET" for op in circuit.operations)
+        if exact_reset and circuit.num_qubits > 10:
+            raise BackendUnavailable("Exact unmeasured RESET is limited to 10 qubits")
         nclbits = circuit.num_clbits if measured else 0
         qc = self._qc_type(circuit.num_qubits, nclbits)
 
@@ -74,10 +78,33 @@ class QiskitBackend(Backend):
             else:
                 raise BackendUnavailable(f"Qiskit adapter does not support {gate}")
 
+        if exact_reset:
+            # Density-matrix execution applies the reset channel exactly;
+            # sampling a statevector would return one arbitrary branch.
+            simulator = self._sim_type(method="density_matrix", seed_simulator=seed)
+            qc.save_density_matrix()
+            compiled = self._transpile(qc, simulator, optimization_level=0)
+            result = simulator.run(compiled, shots=1).result()
+            density = np.asarray(result.data(compiled)["density_matrix"], dtype=np.complex128)
+            probabilities = {
+                format(index, f"0{circuit.num_qubits}b"): float(probability)
+                for index, probability in enumerate(np.diag(density).real)
+            }
+            return SimulationResult(
+                uuid.uuid4().hex, self.name, "COMPLETED", None,
+                probabilities=probabilities,
+                execution_time_ms=(time.perf_counter() - start) * 1000,
+                metadata={"method": "aer_reset_ensemble", "bit_order": "q[n-1]..q[0]"},
+                density_matrix=encode_density_matrix(density),
+            )
+
+        # Aer returns bare arrays in its physical wire order. Higher-level
+        # transpilation can elide SWAPs into a final layout not applied to the
+        # saved array. Use the fully-connected simulator without that pass.
         simulator = self._sim_type(seed_simulator=seed)
         if not measured:
             qc.save_statevector()
-            compiled = self._transpile(qc, simulator)
+            compiled = self._transpile(qc, simulator, optimization_level=0)
             result = simulator.run(compiled, shots=1).result()
             state = np.asarray(result.get_statevector(compiled), dtype=np.complex128)
             encoded = [[float(a.real), float(a.imag)] for a in state]
@@ -90,10 +117,10 @@ class QiskitBackend(Backend):
                 uuid.uuid4().hex, self.name, "COMPLETED", None,
                 statevector=encoded, probabilities=probabilities,
                 execution_time_ms=elapsed,
-                metadata={"method": "aer_statevector", "bit_order": "c[n-1]..c[0]"},
+                metadata={"method": "aer_statevector", "bit_order": "q[n-1]..q[0]"},
             )
 
-        compiled = self._transpile(qc, simulator)
+        compiled = self._transpile(qc, simulator, optimization_level=0)
         counts = simulator.run(compiled, shots=shots).result().get_counts()
         normalized = {}
         for raw_key, value in counts.items():

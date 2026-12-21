@@ -561,6 +561,9 @@ def build_window(state: dict):
                         active.append(name)
                 except RuntimeError:
                     pass
+            quantum = getattr(workspace, "quantumPage", None)
+            if getattr(quantum, "has_running_jobs", lambda: False)():
+                active.append("Quantum Studio")
             return active
 
         def _open_project(self):

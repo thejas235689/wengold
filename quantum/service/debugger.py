@@ -57,6 +57,15 @@ def build_debug_trace(
     pure-state snapshot is not a faithful representation of those operations.
     """
     validate_circuit(circuit)
+    # Python complex-pair objects and per-basis probability dictionaries use
+    # substantially more memory than a packed complex array. Reject before
+    # invoking a backend; a prefix replay also performs quadratic gate work.
+    operations = len(circuit.operations)
+    if (circuit.num_qubits > 20 or operations > 256 or
+            ((operations + 1) << circuit.num_qubits) * 320 > 192 * 1024 * 1024):
+        raise QuantumDebugError(
+            "debug trace exceeds the snapshot/work budget; reduce qubits or gates"
+        )
     for operation in circuit.operations:
         if operation.gate.upper() in NON_UNITARY:
             raise QuantumDebugError(
