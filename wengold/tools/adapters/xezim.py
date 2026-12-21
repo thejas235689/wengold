@@ -10,7 +10,7 @@ from ..outcome import Outcome, ToolOutcome, run_tool
 from ..registry import TOOL_GROUPS
 
 SPEC = next(t for t in TOOL_GROUPS["simulation"] if t.key == "xezim")
-REFERENCE_VERSION = "0.11.6"
+REFERENCE_VERSION = "0.11.7"
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
 _VERSION = re.compile(r"^xezim version (\S+)\s*$", re.M)
 _FINISH = re.compile(r"^Simulation finished at time \d+ \(\$finish called\)[ \t]*$", re.M)
