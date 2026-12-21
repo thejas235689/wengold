@@ -1,0 +1,74 @@
+name: Rocky Linux 9.6 Native Desktop Smoke
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'linux/**'
+      - 'wengold/**'
+      - 'pyproject.toml'
+      - '.github/workflows/rocky-desktop-smoke.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'linux/**'
+      - 'wengold/**'
+      - 'pyproject.toml'
+      - '.github/workflows/rocky-desktop-smoke.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  rocky-desktop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container:
+      # Rocky project image, amd64 manifest for the exact 9.6 release.
+      image: rockylinux/rockylinux:9.6@sha256:7620071ad66949c3aef9fd313151f0cfee46b75485990c3b03710624f5e1b7b3
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Verify OS and install Qt runtime dependencies
+        run: |
+          set -euo pipefail
+          source /etc/os-release
+          test "$ID" = rocky
+          test "$VERSION_ID" = 9.6
+          cat /etc/rocky-release
+          # Keep packages on 9.6 as well; normal mirrors follow the current 9.x.
+          # These historical repositories are for reproducible CI, not upgrades.
+          repos=$(mktemp -d)
+          for component in BaseOS AppStream CRB; do
+            cat > "$repos/$component.repo" <<EOF
+          [$component]
+          name=Rocky Linux 9.6 vault $component
+          baseurl=https://dl.rockylinux.org/vault/rocky/9.6/$component/x86_64/os/
+          enabled=1
+          gpgcheck=1
+          gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-Rocky-9
+          EOF
+          done
+          dnf --setopt=reposdir="$repos" -y install \
+            git python3.11 python3.11-pip shadow-utils util-linux \
+            libglvnd-egl libglvnd-opengl libglvnd-glx mesa-libEGL \
+            libxkbcommon-x11 xcb-util-cursor fontconfig dejavu-sans-fonts dbus-libs
+          rm -r -- "$repos"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install, launch, and uninstall as a regular user
+        run: |
+          set -euo pipefail
+          useradd --create-home wengold-ci
+          install -d -o wengold-ci -g wengold-ci /tmp/wengold-rocky-artifacts
+          runuser -u wengold-ci -- env WENGOLD_PYTHON=/usr/bin/python3.11 \
+            sh linux/smoke-installed-desktop.sh /tmp/wengold-rocky-artifacts/installed.png
+      - name: Upload installed Rocky desktop screenshot
+        uses: actions/upload-artifact@v4
+        with:
+          name: wengold-rocky-9.6-native-desktop
+          path: /tmp/wengold-rocky-artifacts/installed.png
+          if-no-files-found: error

@@ -119,12 +119,17 @@ The CLI works with no Qt at all. The desktop window needs PyQt6 plus the Qt syst
 libraries, which have different names on RHEL than on Debian:
 
 ```bash
-sudo dnf install -y mesa-libGL libxkbcommon-x11 \
-    xcb-util-wm xcb-util-image xcb-util-keysyms xcb-util-renderutil \
-    fontconfig
+sudo dnf install -y python3.11 python3.11-pip dbus-libs \
+    libglvnd-egl libglvnd-opengl libglvnd-glx mesa-libEGL libxkbcommon-x11 \
+    xcb-util-cursor xcb-util-wm xcb-util-image xcb-util-keysyms xcb-util-renderutil \
+    fontconfig dejavu-sans-fonts
 
-python3 -m pip install --user PyQt6
+sh linux/install-desktop.sh --python /usr/bin/python3.11
+~/.local/bin/wengold desktop --native path/to/rtl
 ```
+
+If PyQt6 reports `libdbus-1.so.3` missing, install `dbus-libs` and rerun the
+isolated installer. Do not change the system Python or disable the sandbox.
 
 Then `wengold desktop` opens the native window, and the menu entry appears under
 **Development**. Without PyQt6, `wengold desktop` falls back to a browser window —

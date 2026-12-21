@@ -134,6 +134,32 @@ def test_install_into_an_explicit_prefix(tmp_path):
     assert (prefix / "bin" / "wengold").exists()
 
 
+
+
+def test_native_installer_reports_missing_dbus_without_system_changes(fake_home):
+    stub = fake_home / "python"
+    stub.write_text("""#!/bin/sh
+case "$*" in
+    "-m venv "*)
+        mkdir -p "$3/bin"
+        ln -s "$0" "$3/bin/python"
+        ;;
+    *"from PyQt6"*)
+        echo "ImportError: libdbus-1.so.3: cannot open shared object file" >&2
+        exit 1
+        ;;
+esac
+""")
+    stub.chmod(0o755)
+    r = run("install-desktop.sh", "--python", str(stub),
+            env={"HOME": str(fake_home)})
+    assert r.returncode == 1, r.stdout
+    assert "ImportError: libdbus-1.so.3" in r.stderr
+    assert "sudo dnf install dbus-libs" in r.stderr
+    assert "sudo apt install libdbus-1-3" in r.stderr
+    assert not (fake_home / ".local" / "bin" / "wengold").exists()
+
+
 # ---- uninstall -----------------------------------------------------------
 def test_uninstall_removes_everything_install_created(fake_home):
     run("install.sh", env={"HOME": str(fake_home)})
