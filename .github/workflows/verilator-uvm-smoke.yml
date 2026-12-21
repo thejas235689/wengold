@@ -1,0 +1,69 @@
+name: Counter UVM (Verilator)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/verilator-uvm-smoke.yml'
+      - 'tools/verify-verilator-uvm.sh'
+      - 'examples/dv_workflow/rtl/counter4.sv'
+      - 'examples/dv_workflow/tb/counter4_uvm_tb.sv'
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/verilator-uvm-smoke.yml'
+      - 'tools/verify-verilator-uvm.sh'
+      - 'examples/dv_workflow/rtl/counter4.sv'
+      - 'examples/dv_workflow/tb/counter4_uvm_tb.sv'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  counter-uvm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      VERILATOR_REV: d0aa828c217410fffc73d92077b6f4f54830357c
+      UVM_REV: 78c06547a2a0a29b3dc9dcafae62b75b2ff61544
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends autoconf bison flex g++ help2man make
+      - name: Build pinned upstream Verilator 5.048
+        run: |
+          git init "$RUNNER_TEMP/verilator-src"
+          git -C "$RUNNER_TEMP/verilator-src" fetch --no-tags --depth 1 https://github.com/verilator/verilator.git "$VERILATOR_REV"
+          git -C "$RUNNER_TEMP/verilator-src" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/verilator-src" rev-parse HEAD)" = "$VERILATOR_REV"
+          cd "$RUNNER_TEMP/verilator-src"
+          autoconf
+          ./configure --prefix="$RUNNER_TEMP/verilator-installed"
+          make -j 2
+          make install
+          "$RUNNER_TEMP/verilator-installed/bin/verilator" --version | grep -E '^Verilator 5\.048 '
+          echo "$RUNNER_TEMP/verilator-installed/bin" >> "$GITHUB_PATH"
+      - name: Fetch pinned official Accellera UVM 2020.3.1
+        run: |
+          git init "$RUNNER_TEMP/uvm"
+          git -C "$RUNNER_TEMP/uvm" fetch --no-tags --depth 1 https://github.com/accellera-official/uvm-core.git "$UVM_REV"
+          git -C "$RUNNER_TEMP/uvm" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/uvm" rev-parse HEAD)" = "$UVM_REV"
+      - name: Require a positive and known-bad real UVM run
+        run: |
+          mkdir -p "$RUNNER_TEMP/counter-uvm-evidence"
+          printf 'Verilator: %s\nAccellera UVM: %s\n' "$VERILATOR_REV" "$UVM_REV" > "$RUNNER_TEMP/counter-uvm-evidence/sources.txt"
+          bash tools/verify-verilator-uvm.sh "$RUNNER_TEMP/uvm" "$RUNNER_TEMP/counter-uvm-evidence"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: counter-uvm-verilator-evidence
+          path: |
+            ${{ runner.temp }}/counter-uvm-evidence/*.txt
+            ${{ runner.temp }}/counter-uvm-evidence/*.log
+          if-no-files-found: warn

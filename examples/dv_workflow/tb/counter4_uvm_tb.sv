@@ -46,7 +46,10 @@ package counter4_tests;
 `ifdef INJECT_FAILURE
       check_count(4'd7, "intentional mismatch");
 `else
-      check_count(4'd1, "increment");
+      if ($test$plusargs("COUNTER4_INJECT_FAILURE"))
+        check_count(4'd7, "intentional mismatch");
+      else
+        check_count(4'd1, "increment");
 `endif
       @(negedge vif.clk);
       vif.en = 1'b0;
