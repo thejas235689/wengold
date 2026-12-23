@@ -5,14 +5,21 @@ Qt is imported lazily so the CLI remains usable without PyQt6.
 """
 from __future__ import annotations
 
-from .studio_workspace import source, save_source, list_evidence, waveform, formal_report
+from .studio_workspace import list_evidence, waveform, formal_report
 from .studio_jobs import StudioJobs, crossprobe
 
 
 def make_studio_tabs(state, QtCore, QtGui, QtWidgets, parent=None):
     root = state["path"]
     jobs = StudioJobs(root)
-    tabs = QtWidgets.QTabWidget(parent)
+
+    class StudioTabs(QtWidgets.QTabWidget):
+        def minimumSizeHint(self):
+            # A hidden tool page may be taller than a laptop display.
+            # Keep the tab area usable while switching between workspaces.
+            return super().minimumSizeHint().boundedTo(QtCore.QSize(760, 290))
+
+    tabs = StudioTabs(parent)
     tabs.setObjectName("studioTabs")
     tabs.setDocumentMode(True)
     tabs.setMovable(False)
@@ -37,79 +44,16 @@ def make_studio_tabs(state, QtCore, QtGui, QtWidgets, parent=None):
         status.setText(str(message))
         status.setStyleSheet("color: #a12924" if error else "color: #594812")
 
-    # RTL source editor: load, modify, save with hash conflict detection.
-    edit_page, edit_layout = column()
-    edit_picker = QtWidgets.QComboBox()
-    edit_picker.setObjectName("rtlFilePicker")
-    edit_picker.addItems(files)
-    open_btn = QtWidgets.QPushButton("Open source")
-    save_btn = QtWidgets.QPushButton("Save source")
-    syntax_btn = QtWidgets.QPushButton("Check HDL syntax")
-    open_btn.setObjectName("openRtlButton")
-    save_btn.setObjectName("saveRtlButton")
-    toolbar(edit_layout, edit_picker, open_btn, save_btn, syntax_btn)
-    editor = QtWidgets.QPlainTextEdit()
-    editor.setObjectName("rtlEditor")
-    editor.setPlaceholderText("Open discovered RTL, UVM, verification and automation source files")
-    editor.setStyleSheet("font-family: monospace; font-size: 12px;")
-    edit_layout.addWidget(editor)
-    edit_detail = QtWidgets.QLabel("Changes must be saved and rechecked before reuse of evidence.")
-    edit_layout.addWidget(edit_detail)
-    edit_state = {"file": None, "sha": None, "loading": False, "dirty": False}
-
-    def load_editor(rel=None):
-        rel = rel or edit_picker.currentText()
-        if not rel:
-            alert("No indexed source", True)
-            return
-        if edit_state["dirty"]:
-            answer = QtWidgets.QMessageBox.question(
-                tabs, "Unsaved RTL", "Discard unsaved source edits?")
-            if answer != QtWidgets.QMessageBox.StandardButton.Yes:
-                return
-        try:
-            data = source(root, rel)
-            edit_state["loading"] = True
-            editor.setPlainText(data["content"])
-            edit_state.update(file=rel, sha=data["sha256"], dirty=False, loading=False)
-            alert(f"Opened {rel} ({data['bytes']} bytes)")
-        except Exception as exc:
-            edit_state["loading"] = False
-            alert(f"RTL open failed: {exc}", True)
-
-    def on_edit():
-        if not edit_state["loading"]:
-            edit_state["dirty"] = True
-            edit_detail.setText("Unsaved source. Syntax and formal results do not cover this edit.")
-
-    editor.textChanged.connect(on_edit)
-    open_btn.clicked.connect(lambda: load_editor())
-
-    def save_editor():
-        if not edit_state["file"]:
-            alert("Open a source file first", True)
-            return
-        try:
-            info = save_source(root, edit_state["file"], editor.toPlainText(),
-                               edit_state["sha"])
-            edit_state["sha"] = info["sha256"]
-            edit_state["dirty"] = False
-            edit_detail.setText("Saved. Re-index and rerun affected checks.")
-            alert("Saved " + edit_state["file"])
-        except Exception as exc:
-            alert(f"Save refused: {exc}", True)
-
-    save_btn.clicked.connect(save_editor)
+    from .native_sv import SVWorkspace
+    edit_page = SVWorkspace(root, files, jobs, alert, lambda: refresh_jobs())
+    tabs.svWorkspace = edit_page
+    editor = edit_page.editor
+    edit_picker = edit_page.pick
+    load_editor = edit_page.open
 
     def start_job(kind, rel, expr=""):
         if not rel:
             alert("Select a source file", True)
-            return
-        if kind == "syntax" and not rel.lower().endswith((".sv", ".v", ".vhd", ".vhdl")):
-            alert("HDL syntax check supports RTL/VHDL files only; Python/Tcl/PSS needs its own tool", True)
-            return
-        if kind == "syntax" and edit_state["dirty"] and rel == edit_state["file"]:
-            alert("Save or discard source edits first", True)
             return
         try:
             job = jobs.submit(kind, rel, expr=expr, engine="explicit", depth=12)
@@ -118,8 +62,13 @@ def make_studio_tabs(state, QtCore, QtGui, QtWidgets, parent=None):
         except Exception as exc:
             alert(f"Job refused: {exc}", True)
 
-    syntax_btn.clicked.connect(lambda: start_job("syntax", edit_state["file"]))
     tabs.addTab(edit_page, "RTL Editor")
+
+    def restore_workspace(index):
+        if edit_page.focused and tabs.widget(index) is not edit_page:
+            edit_page.focus_mode()
+
+    tabs.currentChanged.connect(restore_workspace)
 
     from .native_implementation import make_implementation_tab
     implementation = make_implementation_tab(root, files, QtCore, QtGui, QtWidgets)
@@ -215,7 +164,7 @@ def make_studio_tabs(state, QtCore, QtGui, QtWidgets, parent=None):
             probe.setPlainText(
                 f"{signal} — lexical matches; hierarchy not resolved\n" +
                 ("\n".join(lines) if lines else "No RTL token match"))
-            if matches["matches"]:
+            if matches["matches"] and not edit_page.path:
                 first = matches["matches"][0]
                 edit_picker.setCurrentText(first["file"])
         except Exception as exc:
@@ -247,14 +196,16 @@ def make_studio_tabs(state, QtCore, QtGui, QtWidgets, parent=None):
             return
         from pathlib import Path
         raw_path = Path(source["file"])
-        candidate = raw_path if raw_path.is_absolute() else (root / raw_path)
+        project = Path(root).resolve()
+        candidate = raw_path if raw_path.is_absolute() else (project / raw_path)
         try:
-            rel = candidate.resolve().relative_to(root.resolve()).as_posix()
+            rel = candidate.resolve().relative_to(project).as_posix()
         except ValueError:
             alert("Yosys source location is outside the active project root: " + str(raw_path), True)
             return
         try:
-            load_editor(rel)
+            if not load_editor(rel):
+                return
             cursor = editor.textCursor()
             cursor.movePosition(QtGui.QTextCursor.MoveOperation.Start)
             cursor.movePosition(QtGui.QTextCursor.MoveOperation.Down,
@@ -263,7 +214,7 @@ def make_studio_tabs(state, QtCore, QtGui, QtWidgets, parent=None):
             editor.setTextCursor(cursor)
             editor.centerCursor()
             tabs.setCurrentWidget(edit_page)
-            edit_detail.setText(
+            edit_page.tell(
                 f"Yosys elaborated source location: {rel}:{source.get('line', 1)}")
         except Exception as exc:
             alert("Could not open Yosys source location: " + str(exc), True)
@@ -301,7 +252,7 @@ def make_studio_tabs(state, QtCore, QtGui, QtWidgets, parent=None):
     formal_layout.addWidget(formal_result)
 
     def formal_action(kind):
-        if edit_state["dirty"] and edit_state["file"] == formal_picker.currentText():
+        if edit_page.dirty and edit_page.path == formal_picker.currentText():
             alert("Save or discard edited source before formal checking", True)
             return
         start_job(kind, formal_picker.currentText(), property_edit.text())
@@ -406,7 +357,11 @@ def make_studio_tabs(state, QtCore, QtGui, QtWidgets, parent=None):
     agent_hint.setWordWrap(True)
     agent_layout.addWidget(agent_hint)
     agent_plan = QtWidgets.QPushButton("Inspect graph-based agent plan")
-    agent_layout.addWidget(agent_plan)
+    from .native_rh import add_rh_action
+    agent_actions = QtWidgets.QHBoxLayout()
+    agent_actions.addWidget(agent_plan)
+    add_rh_action(agent_page, agent_actions)
+    agent_layout.addLayout(agent_actions)
     agent_trace = QtWidgets.QPlainTextEdit()
     agent_trace.setObjectName("agentPlan")
     agent_trace.setReadOnly(True)
@@ -524,16 +479,13 @@ def make_studio_tabs(state, QtCore, QtGui, QtWidgets, parent=None):
         files[:] = updated
         implementation.refreshSources(updated)
         dv_page.refreshSources(updated)
-        if edit_state["file"] and edit_state["file"] not in updated:
-            edit_state.update(file=None, sha=None, dirty=False)
-            editor.setPlainText("")
-            edit_detail.setText("Previously open file was removed; choose another source.")
-        for picker in (edit_picker, formal_picker, worker_source):
+        edit_page.refresh_files(updated)
+        edit_page.refresh_waves()
+        for picker in (formal_picker, worker_source):
             previous = picker.currentText()
             picker.blockSignals(True)
             picker.clear()
-            allowed = (updated if picker is edit_picker
-                       else [p for p in updated if p.lower().endswith((".sv", ".v", ".vhd", ".vhdl"))])
+            allowed = [p for p in updated if p.lower().endswith((".sv", ".v", ".vhd", ".vhdl"))]
             picker.addItems(allowed)
             if previous in allowed:
                 picker.setCurrentText(previous)
@@ -542,8 +494,8 @@ def make_studio_tabs(state, QtCore, QtGui, QtWidgets, parent=None):
         alert(f"Discovered {len(updated)} project files")
 
     tabs.refreshProjectSources = refresh_project_sources
-    tabs.editorDirty = lambda: edit_state["dirty"]
-    tabs.editorFile = lambda: edit_state["file"]
+    tabs.editorDirty = lambda: edit_page.dirty
+    tabs.editorFile = lambda: edit_page.path
     tabs.refreshEvidence = refresh_evidence
     tabs.refreshJobs = refresh_jobs
     tabs.loadSource = load_editor

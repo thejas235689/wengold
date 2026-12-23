@@ -235,8 +235,6 @@ def build_window(state: dict):
             from .native_studio import make_studio_tabs
             self.workspace = make_studio_tabs(state, QtCore, QtGui, QtWidgets, self)
             self.workspace.insertTab(0, top, "Overview")
-            self.workspace.setUsesScrollButtons(True)
-            self.workspace.setElideMode(QtCore.Qt.TextElideMode.ElideRight)
             self.workspace.setCurrentIndex(0)
 
             central = QtWidgets.QWidget()
@@ -251,6 +249,7 @@ def build_window(state: dict):
             from .native_ciw import install_ciw
             install_ciw(self, bottom, QtCore, QtGui, QtWidgets)
 
+            self._bind_editor_layout()
             self._menus()
             self.statusBar().showMessage(
                 f"{state['files']} files · {state['blocks']} blocks · "
@@ -264,6 +263,28 @@ def build_window(state: dict):
             self._say("wengold " + _version() + " — type `help` for commands")
 
         # -- helpers -------------------------------------------------------
+        def _bind_editor_layout(self):
+            # The editor has its own diagnostics and status line. Temporarily
+            # release the extra dock space and respect manual dock visibility.
+            pages = self.workspace
+            pages.setElideMode(QtCore.Qt.TextElideMode.ElideNone)
+            pages.setUsesScrollButtons(True)
+
+            def adjust(_index):
+                if self.workspace is not pages:
+                    return
+                editing = pages.currentWidget() is pages.svWorkspace
+                pages.statusLabel.setVisible(not editing)
+                if editing:
+                    self._restore_ciw = not self.ciwDock.isHidden()
+                    self.ciwDock.hide()
+                elif getattr(self, "_restore_ciw", False):
+                    self.ciwDock.show()
+                    self._restore_ciw = False
+
+            pages.currentChanged.connect(adjust)
+            adjust(pages.currentIndex())
+
         def _revision(self) -> str:
             s = self.state
             bits = [Path(s["path"]).name or s["path"],
@@ -593,6 +614,11 @@ def build_window(state: dict):
             # after switching to another root. Recreate the workspace.
             previous_index = self.workspace.currentIndex()
             old = self.workspace
+            if old.svWorkspace.focused:
+                old.svWorkspace.focus_mode()
+            if getattr(self, "_restore_ciw", False):
+                self.ciwDock.show()
+                self._restore_ciw = False
             old.jobs.shutdown()
             from .native_studio import make_studio_tabs
             new = make_studio_tabs(selected, QtCore, QtGui, QtWidgets, self)
@@ -604,6 +630,7 @@ def build_window(state: dict):
             central_layout.replaceWidget(old, new)
             central_layout.replaceWidget(old.statusLabel, new.statusLabel)
             self.workspace = new
+            self._bind_editor_layout()
             old.deleteLater()
             self.state = selected
             self._watchSignature = (selected.get("project_inventory") or {}).get("signature")
@@ -649,6 +676,25 @@ def build_window(state: dict):
             except Exception as exc:
                 self._say(f"  reload failed: {exc}")
                 return
+            edit = self.workspace.svWorkspace
+            if edit.path and edit.path in updated.get("file_paths", []):
+                # An explicit discard was confirmed above. Preserve the caret
+                # when the current source is refreshed by the project watcher.
+                from .studio_workspace import source
+                try:
+                    changed = source(updated["path"], edit.path)["sha256"] != edit.sha
+                except Exception:
+                    changed = True
+                if changed or edit.dirty:
+                    line = edit.editor.textCursor().blockNumber()
+                    col = edit.editor.textCursor().positionInBlock()
+                    edit.editor.document().setModified(False)
+                    if edit.open(edit.path):
+                        edit.editor.jump(line + 1, col)
+                    else:
+                        edit.editor.document().setModified(True)
+            elif edit.dirty:
+                edit.editor.document().setModified(False)
             self.state = updated
             self._watchSignature = (updated.get("project_inventory") or {}).get("signature")
             self.workspace.refreshProjectSources(updated)
@@ -665,6 +711,13 @@ def build_window(state: dict):
                     + ", ".join(active) + ".")
                 event.ignore()
                 return
+            if self.workspace.editorDirty():
+                choice = QtWidgets.QMessageBox.question(
+                    self, "Unsaved source", "Close WENGOLD and discard unsaved changes?",
+                    defaultButton=QtWidgets.QMessageBox.StandardButton.No)
+                if choice != QtWidgets.QMessageBox.StandardButton.Yes:
+                    event.ignore()
+                    return
             # Do not delete a window with live QThreads owned by its pages.
             try:
                 self.workspace.jobs.shutdown()

@@ -967,6 +967,34 @@ def cmd_learn(args) -> int:
     """Methods, and the jobs the exact code cannot do on its own."""
     from .graph.model import NodeKind
 
+    if args.task == "rh":
+        from .learn.rh_agent import run
+        try:
+            values = None
+            if args.path != ".":
+                with Path(args.path).open("rb") as stream:
+                    raw = stream.read(1_000_001)
+                if len(raw) > 1_000_000:
+                    raise ValueError("ordinate file exceeds 1 MB")
+                values = json.loads(raw)
+                if not isinstance(values, list):
+                    raise ValueError("expected a JSON number array")
+            report = run(values)
+        except (OSError, ValueError, RecursionError) as exc:
+            print(f"wengold learn rh: {exc}", file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps(report, indent=2, allow_nan=False))
+        else:
+            print(f"RH research · {report['rh_status']} · {report['source']}")
+            print(f"{report['train_size']} training and {report['test_size']} held-out forecasts")
+            print(f"{'Method':<18} {'MAE':>11} {'RMSE':>11}")
+            for method, metrics in report["metrics"].items():
+                print(f"{method:<18} {metrics['mae']:>11.6f} {metrics['rmse']:>11.6f}")
+            print(report["summary"])
+            print(report["scope"])
+        return 0
+
     if args.task == "waveform":
         # `learn waveform <dump.vcd>` — the features the README describes. It reads
         # a simulator dump rather than a project.
@@ -1740,10 +1768,13 @@ def main(argv=None) -> int:
     p.add_argument("--out", help="write the emitted RTL here")
     p.set_defaults(func=cmd_spec_from_text)
 
-    p = sub.add_parser("learn", help="machine learning over the graph")
+    p = sub.add_parser("learn", help="machine learning and research agents",
+                       epilog="learn rh [ordinates.json] uses a built-in sample or a JSON array of ordinates.")
     p.add_argument("task", nargs="?", default="cluster",
                    choices=["cluster", "supervised", "rl", "regress", "dbscan",
-                            "generative", "waveform", "assumptions"])
+                            "generative", "waveform", "assumptions", "rh"])
+    p.add_argument("--json", action="store_true",
+                   help="learn rh only: output predictions and metrics as JSON")
     p.add_argument("path", nargs="?", default=".")
     p.add_argument("--include", action="append", default=[])
     p.add_argument("--define", action="append", default=[])
