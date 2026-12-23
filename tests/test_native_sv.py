@@ -209,6 +209,20 @@ def test_bad_timestamp_refused(studio, tmp_path):
     assert not e.trace.times and "timestamps" in e.feedback.text()
 
 
+def test_script_shortcut_cannot_start_an_hdl_job(studio, tmp_path):
+    _, editor = studio
+    (tmp_path / "run.py").write_text("print('test')\n")
+    before = editor.jobs.list_jobs()
+    assert editor.open("run.py")
+    assert not editor.check_btn.isEnabled()
+    assert "HDL syntax check supports" in editor.check_btn.toolTip()
+    editor.check()
+    assert "HDL syntax check supports" in editor.feedback.text()
+    assert editor.jobs.list_jobs() == before
+    assert editor.open("unit.sv")
+    assert editor.check_btn.isEnabled() and "F5" in editor.check_btn.toolTip()
+
+
 def test_verification_ml_shares_cli_output_and_invalidates_edits(studio, desktop_qapplication):
     import json
     from wengold.native_ml import VerificationML

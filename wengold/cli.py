@@ -991,7 +991,9 @@ def cmd_learn(args) -> int:
             print(describe(report))
         return 0
 
-    if args.emit_sv or any(v is not None for v in (args.depth, args.width, args.requirement)):
+    # Waveform clients may pass a Namespace with only task, path and show.
+    if getattr(args, "emit_sv", False) or any(
+            getattr(args, key, None) is not None for key in ("depth", "width", "requirement")):
         print("These options require learn beal, fermat or poincare.", file=sys.stderr)
         return 2
 

@@ -13,6 +13,7 @@ from .studio_workspace import Refused, list_evidence, save_source, source, wavef
 
 ROLE = C.Qt.ItemDataRole.UserRole
 SV = (".sv", ".svh", ".v", ".vh")
+HDL_HINT = "HDL syntax check supports .sv, .svh, .v and .vh files only."
 STYLE = """
 QWidget#sv { background:#fff; }
 #sv QWidget { color:#273344; font-size:13px; background:transparent; }
@@ -212,7 +213,8 @@ class SVWorkspace(W.QWidget):
         top.addStretch(1)
         action(top, "search", " Find", "Find in file (Ctrl+F)", self.show_find, "svFindButton")
         self.save_btn = action(top, "save", " Save", "Save source (Ctrl+S)", self.save, "saveRtlButton")
-        self.check_btn = action(top, "run", " Check syntax", "Check saved SystemVerilog (F5)", self.check, "svCheck")
+        self.check_btn = action(top, "run", "Check HDL syntax", "Check saved Verilog or SystemVerilog (F5)",
+                                self.check, "svCheck")
         self.fit = action(top, "expand", "", "Toggle editor focus mode (F11)", self.focus_mode)
 
         self.across = W.QSplitter()
@@ -341,6 +343,10 @@ class SVWorkspace(W.QWidget):
     @property
     def dirty(self):
         return bool(self.path and self.editor.document().isModified())
+
+    @property
+    def is_hdl(self):
+        return bool(self.path and self.path.lower().endswith(SV))
 
     def tell(self, text, error=False):
         self.feedback.setText(text)
@@ -507,15 +513,16 @@ class SVWorkspace(W.QWidget):
 
     def controls(self):
         self.saved.setText(("Modified" if self.dirty else "Saved") if self.path else "")
-        self.check_btn.setEnabled(bool(self.path and self.path.lower().endswith(SV)
-                                       and not self.dirty and self.job_id is None))
+        self.check_btn.setEnabled(self.is_hdl and not self.dirty and self.job_id is None)
+        self.check_btn.setToolTip(self.check_btn.accessibleName() if self.is_hdl else HDL_HINT)
         self.cursor_changed()
 
     def modified(self, dirty):
         if self.loading or not self.path:
             return
         if dirty:
-            self.tell(f"Unsaved changes to {self.path} · Save before running syntax checks.")
+            hint = "Save before running syntax checks." if self.is_hdl else "Ctrl+S to save."
+            self.tell(f"Unsaved changes to {self.path} · {hint}")
         else:
             self.tell(f"No unsaved changes in {self.path}.")
         self.controls()
@@ -552,7 +559,7 @@ class SVWorkspace(W.QWidget):
                 self.path, self.sha = name, data["sha256"]
                 crlf = data["content"].count("\r\n")
                 self.crlf = bool(crlf and crlf == data["content"].count("\n"))
-                self.editor.highlighter.enabled = name.lower().endswith(SV)
+                self.editor.highlighter.enabled = self.is_hdl
                 self.title.setText("SystemVerilog" if name.lower().endswith((".sv", ".svh"))
                                    else "Verilog" if name.lower().endswith((".v", ".vh")) else "Source editor")
                 self.editor.setReadOnly(False)
@@ -565,7 +572,8 @@ class SVWorkspace(W.QWidget):
                 self.update_outline()
                 self.controls()
                 opened = True
-                self.tell(f"Opened {name}  ·  Ctrl+G  Go to line     F5  Check syntax     F11  Focus mode")
+                hint = "Ctrl+G  Go to line     F5  Check syntax     F11  Focus mode" if self.is_hdl else HDL_HINT
+                self.tell(f"Opened {name}  ·  {hint}")
         if self.path in self.items:
             self.files.setCurrentItem(self.items[self.path])
             self.pick.setCurrentText(self.path)
@@ -589,10 +597,13 @@ class SVWorkspace(W.QWidget):
         self.sha = result["sha256"]
         self.editor.document().setModified(False)
         self.reset_check("Saved. Recheck syntax and rerun affected verification.")
-        self.tell(f"Saved {self.path} · Re-index and rerun affected checks.")
+        self.tell(f"Saved {self.path} · Re-index and rerun affected checks." if self.is_hdl
+                  else f"Saved {self.path}")
         self.controls()
 
     def reset_check(self, message):
+        if self.path and not self.is_hdl:
+            message = HDL_HINT
         self.poll.stop()
         self.job_id = None
         self.editor.markers.clear()
@@ -604,6 +615,9 @@ class SVWorkspace(W.QWidget):
         self.bottom.setTabToolTip(0, message)
 
     def check(self):
+        if self.path and not self.is_hdl:
+            self.tell(HDL_HINT)
+            return
         if not self.check_btn.isEnabled():
             return
         try:
