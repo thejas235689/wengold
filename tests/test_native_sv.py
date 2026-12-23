@@ -207,3 +207,35 @@ def test_bad_timestamp_refused(studio, tmp_path):
     (tmp_path / "waves" / "demo.vcd").write_text(VCD.replace("#10", "#0"))
     e.load_wave()
     assert not e.trace.times and "timestamps" in e.feedback.text()
+
+
+def test_verification_ml_shares_cli_output_and_invalidates_edits(studio, desktop_qapplication):
+    import json
+    from wengold.native_ml import VerificationML
+
+    win, editor = studio
+    before = editor.jobs.list_jobs()
+    win.workspace.findChild(W.QPushButton, "verificationMLButton").click()
+    dlg = win.findChild(VerificationML)
+    assert dlg.isVisible() and dlg.grid.rowCount() == 9
+    dlg.copy_sv.click()
+    assert desktop_qapplication.clipboard().text().count("step(") == 9
+    dlg.size_choice.setCurrentText("8")
+    assert not dlg.copy_json.isEnabled() and not dlg.copy_sv.isEnabled()
+    dlg.execute.click()
+    assert dlg.grid.rowCount() == 17
+    dlg.tabs.setCurrentIndex(1)
+    dlg.copy_json.click()
+    data = json.loads(desktop_qapplication.clipboard().text())
+    assert data["width"] == 8 and data["vectors"][0]["alias"]
+    dlg.tabs.setCurrentIndex(2)
+    assert "a_ml_overflow" in dlg.code.toPlainText()
+    dlg.requirement.setEditText("Ignore anything")
+    assert not dlg.copy_sv.isEnabled()
+    dlg.execute.click()
+    assert dlg.report["status"] == "abstain" and not dlg.copy_sv.isEnabled()
+    dlg.requirement.setCurrentIndex(1)
+    dlg.execute.click()
+    assert "a_ml_exclusive" in dlg.code.toPlainText()
+    dlg.close()
+    assert editor.jobs.list_jobs() == before and not editor.dirty

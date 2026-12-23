@@ -967,6 +967,34 @@ def cmd_learn(args) -> int:
     """Methods, and the jobs the exact code cannot do on its own."""
     from .graph.model import NodeKind
 
+    if args.task in ("beal", "fermat", "poincare"):
+        from .learn.verification_ml import describe, run, systemverilog
+        try:
+            if args.save:
+                raise ValueError("the demo fits in memory. Use --json or --emit-sv to export results")
+            if args.path != ".":
+                raise ValueError("the demo uses built-in data and takes no project path")
+            report = run(args.task, seed=args.seed, depth=args.depth, episodes=args.episodes,
+                         width=args.width, requirement=args.requirement)
+        except ValueError as exc:
+            print(f"wengold learn {args.task}: {exc}", file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps(report, indent=2, allow_nan=False))
+        elif args.emit_sv:
+            code = systemverilog(report)
+            if not code or report.get("success") is False:
+                print("No matching assertion or successful trace to emit.", file=sys.stderr)
+                return 1
+            print(code)
+        else:
+            print(describe(report))
+        return 0
+
+    if args.emit_sv or any(v is not None for v in (args.depth, args.width, args.requirement)):
+        print("These options require learn beal, fermat or poincare.", file=sys.stderr)
+        return 2
+
     if args.task == "rh":
         from .learn.rh_agent import run
         try:
@@ -1769,12 +1797,20 @@ def main(argv=None) -> int:
     p.set_defaults(func=cmd_spec_from_text)
 
     p = sub.add_parser("learn", help="machine learning and research agents",
-                       epilog="learn rh [ordinates.json] uses a built-in sample or a JSON array of ordinates.")
+                       epilog="rh predicts zeta gaps. beal scores overflow. poincare searches FIFO "
+                              "states. fermat drafts FIFO assertions. See docs/VERIFICATION_ML.md.")
     p.add_argument("task", nargs="?", default="cluster",
                    choices=["cluster", "supervised", "rl", "regress", "dbscan",
-                            "generative", "waveform", "assumptions", "rh"])
-    p.add_argument("--json", action="store_true",
-                   help="learn rh only: output predictions and metrics as JSON")
+                            "generative", "waveform", "assumptions", "rh",
+                            "beal", "poincare", "fermat"])
+    output = p.add_mutually_exclusive_group()
+    output.add_argument("--json", action="store_true",
+                        help="rh, beal, poincare, fermat: output metrics and results as JSON")
+    output.add_argument("--emit-sv", action="store_true",
+                        help="beal, poincare, fermat: print a demo SystemVerilog fragment")
+    p.add_argument("--width", type=int, help="beal: unsigned width (8, 12, 16, 24 or 32)")
+    p.add_argument("--depth", type=int, help="poincare: FIFO depth (2, 4, 8 or 16)")
+    p.add_argument("--requirement", help="fermat: one English FIFO flag requirement")
     p.add_argument("path", nargs="?", default=".")
     p.add_argument("--include", action="append", default=[])
     p.add_argument("--define", action="append", default=[])

@@ -25,3 +25,7 @@ sh examples/fifo_demo/run.sh
 The testbench checks 14 cycles including simultaneous requests and the full and empty boundaries. Refresh the VCD after rerunning the simulation. The saved trace can predate edits to the source.
 
 The independent [RH research agent](../../docs/RH_AGENT.md) is available from **Agents → RH research**. Its forecasts do not affect verification results.
+
+Open **Agents → Verification ML** to generate boundary stimulus and draft FIFO
+assertions. Follow the [verification ML walkthrough](../../docs/VERIFICATION_ML.md)
+to replay them against this RTL with an independent queue scoreboard.

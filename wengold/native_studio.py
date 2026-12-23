@@ -357,9 +357,11 @@ def make_studio_tabs(state, QtCore, QtGui, QtWidgets, parent=None):
     agent_hint.setWordWrap(True)
     agent_layout.addWidget(agent_hint)
     agent_plan = QtWidgets.QPushButton("Inspect graph-based agent plan")
+    from .native_ml import add_ml_action
     from .native_rh import add_rh_action
     agent_actions = QtWidgets.QHBoxLayout()
     agent_actions.addWidget(agent_plan)
+    add_ml_action(agent_page, agent_actions)
     add_rh_action(agent_page, agent_actions)
     agent_layout.addLayout(agent_actions)
     agent_trace = QtWidgets.QPlainTextEdit()
