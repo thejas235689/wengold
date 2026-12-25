@@ -278,6 +278,13 @@ than a generic list.
 
 ## Machine learning, and what it is worth
 
+Open **Agents → Verification ML** in the native desktop to search for FIFO
+boundary cases, score unsigned overflow or draft a FIFO assertion. The
+[local verification experiments](docs/VERIFICATION_ML.md) include a
+Verilator replay for the [SystemVerilog demo](examples/fifo_demo/README.md).
+They use built-in examples and leave project signoff unchanged.
+The separate [RH experiment](docs/RH_AGENT.md) forecasts gaps between zeta zeros.
+
 `wengold learn` ships five methods over the graph: clustering, supervised triage,
 Q-learning for check ordering, regression and DBSCAN. **They are not equal, and the
 tool says which is which** — every method prints its own honest reading.

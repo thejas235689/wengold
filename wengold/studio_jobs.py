@@ -26,10 +26,17 @@ def syntax_diagnostics(text: str, filename: str = "source.sv") -> dict:
                 "diagnostics": [], "note": "Install pyslang for actual syntax diagnostics."}
     try:
         tree = syntax.SyntaxTree.fromText(text, name=filename)
+        from pyslang import DiagnosticEngine
+        manager = tree.sourceManager
+        engine = DiagnosticEngine(manager)
         rows = []
         for d in list(tree.diagnostics)[:150]:
             loc = getattr(d, "location", None)
-            rows.append({"message": str(d), "offset": getattr(loc, "offset", None)})
+            row = {"message": engine.formatMessage(d), "offset": getattr(loc, "offset", None)}
+            # An include or macro diagnostic need not address the open buffer.
+            if loc and loc.buffer == tree.root.sourceRange.start.buffer and manager.getFileName(loc) == filename:
+                row.update(line=manager.getLineNumber(loc), column=manager.getColumnNumber(loc))
+            rows.append(row)
         return {"status": "errors" if rows else "clean", "tool": "pyslang",
                 "diagnostics": rows, "count": len(tree.diagnostics)}
     except Exception as exc:
