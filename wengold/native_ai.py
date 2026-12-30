@@ -88,7 +88,7 @@ def create_ai_tab(root, QtCore, QtGui, QtWidgets, parent=None):
     pss_seed.setToolTip("Unsigned 64-bit solver seed")
     pss_operation = QtWidgets.QComboBox()
     pss_operation.setObjectName("aiSatyaOperation")
-    pss_operation.addItems(["parse", "check", "solve", "gen", "backends", "demo"])
+    pss_operation.addItems(["parse", "check", "solve", "gen", "backends", "demo", "run", "campaign"])
     pss_backend = QtWidgets.QComboBox()
     pss_backend.setObjectName("aiSatyaBackend")
     pss_backend.addItems(list(SATYA_BACKENDS))
@@ -98,6 +98,30 @@ def create_ai_tab(root, QtCore, QtGui, QtWidgets, parent=None):
                    pss_action, QtWidgets.QLabel("Seed"), pss_seed, pss_run):
         pss_row.addWidget(widget)
     outer.addLayout(pss_row)
+    campaign_row = QtWidgets.QHBoxLayout()
+    campaign_axes = QtWidgets.QLineEdit()
+    campaign_axes.setObjectName("aiSatyaAxes")
+    campaign_axes.setPlaceholderText("test.value=1,3; other.field=0,1")
+    campaign_skews = QtWidgets.QLineEdit("0")
+    campaign_skews.setObjectName("aiSatyaSkews")
+    campaign_skews.setPlaceholderText("-2,0,2")
+    campaign_tries = QtWidgets.QSpinBox()
+    campaign_tries.setObjectName("aiSatyaTries")
+    campaign_tries.setRange(1, 8)
+    campaign_tries.setValue(4)
+    for widget in (QtWidgets.QLabel("Campaign axes (; separates fields)"), campaign_axes,
+                   QtWidgets.QLabel("Skews (us)"), campaign_skews,
+                   QtWidgets.QLabel("Tries"), campaign_tries):
+        campaign_row.addWidget(widget)
+    outer.addLayout(campaign_row)
+
+    def update_campaign_controls():
+        enabled = pss_operation.currentText() == "campaign"
+        for widget in (campaign_axes, campaign_skews, campaign_tries):
+            widget.setEnabled(enabled)
+        pss_backend.setEnabled(pss_operation.currentText() == "gen")
+    pss_operation.currentTextChanged.connect(lambda _: update_campaign_controls())
+    update_campaign_controls()
 
     validation = QtWidgets.QHBoxLayout()
     testbench = QtWidgets.QLineEdit()
@@ -178,9 +202,9 @@ def create_ai_tab(root, QtCore, QtGui, QtWidgets, parent=None):
                 elif self.op == "satya_uvm":
                     result = satya_generate_uvm(*self.values)
                 elif self.op == "satya_run":
-                    path, model, operation, output, action, seed = self.values
+                    path, model, operation, output, action, seed, options = self.values
                     result = satya_run(path, model, operation, backend=output,
-                                       action=action, seed=seed)
+                                       action=action, seed=seed, **options)
                 elif self.op == "rustdv":
                     result = rustdv_unit_check(*self.values)
                 elif self.op == "rustdv_sim":
@@ -228,6 +252,17 @@ def create_ai_tab(root, QtCore, QtGui, QtWidgets, parent=None):
             elif op in ("satya_uvm", "satya_run") and result.get("generated"):
                 preview.setPlainText(result["code"])
                 report = {k: v for k, v in result.items() if k != "code"}
+                evidence.setPlainText(json.dumps(report, indent=2))
+            elif op == "satya_run" and ("trace" in result or "artifacts" in result):
+                report = dict(result)
+                if "trace" in result:
+                    preview.setPlainText(report.pop("trace"))
+                else:
+                    preview.setPlainText(result["artifacts"]["manifest.json"]["code"])
+                    report["artifacts"] = {
+                        name: {k: v for k, v in artifact.items() if k != "code"}
+                        for name, artifact in result["artifacts"].items()
+                    }
                 evidence.setPlainText(json.dumps(report, indent=2))
             elif op == "generate":
                 state["draft"] = result
@@ -302,8 +337,17 @@ def create_ai_tab(root, QtCore, QtGui, QtWidgets, parent=None):
         except ValueError:
             evidence.setPlainText("Satya seed must be an unsigned 64-bit integer.")
             return
+        options = {}
+        if pss_operation.currentText() == "campaign":
+            try:
+                options = {"axes": tuple(a.strip() for a in campaign_axes.text().split(";") if a.strip()),
+                           "skews": tuple(int(v.strip()) for v in campaign_skews.text().split(",")),
+                           "tries": campaign_tries.value()}
+            except ValueError:
+                evidence.setPlainText("Campaign skews must be comma-separated integers.")
+                return
         perform("satya_run", (root, pss_path(), pss_operation.currentText(),
-                              pss_backend.currentText(), pss_action.text().strip(), seed))
+                              pss_backend.currentText(), pss_action.text().strip(), seed, options))
 
     pss_run.clicked.connect(run_pss)
 
