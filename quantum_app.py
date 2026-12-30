@@ -11,7 +11,19 @@ def main(argv=None):
     parser.add_argument("circuit", nargs="?", help="optional .json or .qasm circuit")
     parser.add_argument("--screenshot", metavar="PNG", type=Path,
                         help="render once, save a PNG, and exit")
+    parser.add_argument("--check-backends", action="store_true",
+                        help="check optional local simulators without launching Qt")
+    parser.add_argument("--require-backend", action="append", default=[],
+                        choices=("qiskit", "cirq", "quest"),
+                        help="fail the backend check unless this simulator passes (repeatable)")
     args = parser.parse_args(argv)
+    if args.require_backend and not args.check_backends:
+        parser.error("--require-backend requires --check-backends")
+    if args.check_backends:
+        if args.circuit or args.screenshot is not None:
+            parser.error("--check-backends cannot be combined with GUI arguments")
+        from quantum.service.backend_check import print_check
+        return print_check(args.require_backend)
     try:
         from PyQt6 import QtWidgets
     except ImportError as exc:
