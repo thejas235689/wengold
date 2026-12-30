@@ -12,6 +12,12 @@ wengold satya campaign model.pss --root ./example --action test \
   --axis test.value=1,3 --skew-us 0 --tries 4
 ```
 
+In the native Local AI workbench, select Portable Stimulus / Satya, then
+choose **run** or **campaign** in the Satya operation selector. For campaign,
+fill the explicit axes separated by semicolons and the skews separated by
+commas. The manifest is shown in the artifact preview; status and hashes are
+shown in tool evidence.
+
 `run` requests Satya's own portable exec-body interpreter, not DUT simulation
 or a shell. The report includes a bounded trace preview and its SHA-256.
 An unsupported runtime construct or fatal model message fails the command.
