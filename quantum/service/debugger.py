@@ -7,7 +7,6 @@ without pretending to support mid-circuit measurement or reset.
 from __future__ import annotations
 
 from dataclasses import dataclass
-import math
 from typing import Any
 
 from quantum.core.circuit_ir import Circuit, NON_UNITARY, Operation, validate_circuit
@@ -58,6 +57,15 @@ def build_debug_trace(
     pure-state snapshot is not a faithful representation of those operations.
     """
     validate_circuit(circuit)
+    # Python complex-pair objects and per-basis probability dictionaries use
+    # substantially more memory than a packed complex array. Reject before
+    # invoking a backend; a prefix replay also performs quadratic gate work.
+    operations = len(circuit.operations)
+    if (circuit.num_qubits > 20 or operations > 256 or
+            ((operations + 1) << circuit.num_qubits) * 320 > 192 * 1024 * 1024):
+        raise QuantumDebugError(
+            "debug trace exceeds the snapshot/work budget; reduce qubits or gates"
+        )
     for operation in circuit.operations:
         if operation.gate.upper() in NON_UNITARY:
             raise QuantumDebugError(
@@ -103,91 +111,111 @@ def build_debug_trace(
     )
 
 
-
 @dataclass(frozen=True)
 class AmplitudeRow:
     basis_state: str
     real: float
     imag: float
     magnitude: float
-    phase_radians: float
+    phase_radians: float | None
     probability: float
 
 
 @dataclass(frozen=True)
 class StatevectorComparison:
     fidelity: float
-    global_phase_radians: float
+    global_phase_radians: float | None
     reference_norm: float
     candidate_norm: float
     dimension: int
 
 
 def _complex_amplitude(value: Any) -> complex:
-    """Accept Python complex values or backend [real, imag] pairs."""
-    if isinstance(value, complex):
-        result = value
-    elif isinstance(value, (tuple, list)) and len(value) == 2:
-        result = complex(float(value[0]), float(value[1]))
-    else:
-        result = complex(float(value), 0.0)
-    if not (math.isfinite(result.real) and math.isfinite(result.imag)):
+    """Accept complex amplitudes or backend [real, imag] pairs."""
+    from math import isfinite
+    try:
+        if isinstance(value, (tuple, list)):
+            if len(value) != 2:
+                raise ValueError("expected a [real, imaginary] pair")
+            result = complex(float(value[0]), float(value[1]))
+        else:
+            result = complex(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise QuantumDebugError("invalid statevector amplitude") from exc
+    if not (isfinite(result.real) and isfinite(result.imag)):
         raise QuantumDebugError("statevector contains a non-finite amplitude")
     return result
 
 
-def amplitude_rows(statevector: Any, *, threshold: float = 0.0) -> tuple[AmplitudeRow, ...]:
-    """Return basis-indexed amplitude details; basis labels use q[n-1]…q[0]."""
-    if not math.isfinite(threshold) or threshold < 0:
-        raise ValueError("threshold must be a finite non-negative number")
+def _normalized_vector(statevector):
+    from math import fsum, isfinite, sqrt
     values = tuple(_complex_amplitude(value) for value in statevector)
-    if not values:
-        raise QuantumDebugError("statevector is empty")
-    norm_sq = sum(abs(value) ** 2 for value in values)
-    if not math.isfinite(norm_sq) or norm_sq <= 0:
+    n = len(values)
+    if n < 2 or n & (n - 1) or n > 1 << 20:
+        raise QuantumDebugError("statevector dimension must be 2^n for 1..20 qubits")
+    # Scale first so normalizing very small or very large finite amplitudes
+    # cannot overflow or divide by a squared norm that underflowed to zero.
+    scale = max(max(abs(v.real), abs(v.imag)) for v in values)
+    if scale == 0:
         raise QuantumDebugError("statevector has zero or invalid norm")
-    qubits = (len(values) - 1).bit_length()
-    rows = []
-    for index, value in enumerate(values):
-        probability = abs(value) ** 2 / norm_sq
-        if probability < threshold:
-            continue
-        rows.append(AmplitudeRow(
-            basis_state=format(index, f"0{qubits}b"),
-            real=value.real,
-            imag=value.imag,
-            magnitude=abs(value),
-            phase_radians=math.atan2(value.imag, value.real) if value else 0.0,
-            probability=probability,
-        ))
-    return tuple(rows)
+    unit_scale = sqrt(fsum((v.real/scale)**2 + (v.imag/scale)**2 for v in values))
+    norm = scale * unit_scale
+    if not isfinite(norm) or norm <= 0:
+        raise QuantumDebugError("statevector has zero or invalid norm")
+    normalized = tuple(complex((v.real/scale)/unit_scale, (v.imag/scale)/unit_scale)
+                       for v in values)
+    return values, normalized, norm
 
 
-def compare_statevectors(reference: Any, candidate: Any) -> StatevectorComparison:
-    """Compare two pure states using fidelity invariant to global phase.
+def inspect_amplitudes(statevector, *, threshold: float = 0.0,
+                       limit: int | None = None) -> tuple[tuple[AmplitudeRow, ...], float]:
+    """Return rows and true input norm, with optional top-probability row budget.
 
-    Both inputs are normalized for comparison. The reported phase is the
-    candidate's global phase relative to the reference, inferred from <ref|cand>.
+    Probability is normalized; magnitude is the original amplitude magnitude.
+    A zero amplitude has undefined phase. With a limit, rows are ranked by
+    decreasing probability and stable basis-index order on ties.
     """
-    ref = tuple(_complex_amplitude(value) for value in reference)
-    cand = tuple(_complex_amplitude(value) for value in candidate)
-    if not ref or not cand:
-        raise QuantumDebugError("statevectors must not be empty")
-    if len(ref) != len(cand):
-        raise QuantumDebugError(
-            f"statevector dimensions differ: {len(ref)} != {len(cand)}"
-        )
-    ref_norm_sq = sum(abs(value) ** 2 for value in ref)
-    cand_norm_sq = sum(abs(value) ** 2 for value in cand)
-    if ref_norm_sq <= 0 or cand_norm_sq <= 0:
-        raise QuantumDebugError("statevector has zero norm")
-    overlap = sum(a.conjugate() * b for a, b in zip(ref, cand))
-    fidelity = min(1.0, max(0.0, abs(overlap) ** 2 / (ref_norm_sq * cand_norm_sq)))
-    phase = math.atan2(overlap.imag, overlap.real) if overlap else 0.0
+    from heapq import nlargest
+    from math import atan2, isfinite
+    if not isfinite(threshold) or not 0 <= threshold <= 1:
+        raise ValueError("threshold must be a finite probability in [0, 1]")
+    if limit is not None and (type(limit) is not int or limit < 1):
+        raise ValueError("limit must be a positive integer")
+    values, normalized, norm = _normalized_vector(statevector)
+    width = (len(values) - 1).bit_length()
+    entries = ((i, abs(v)**2) for i, v in enumerate(normalized))
+    entries = ((i, p) for i, p in entries if p >= threshold)
+    selected = entries if limit is None else nlargest(limit, entries, key=lambda item: (item[1], -item[0]))
+    return tuple(AmplitudeRow(
+        basis_state=format(i, f"0{width}b"), real=values[i].real, imag=values[i].imag,
+        magnitude=abs(values[i]), phase_radians=atan2(values[i].imag, values[i].real) if values[i] else None,
+        probability=p,
+    ) for i, p in selected), norm
+
+
+def amplitude_rows(statevector, *, threshold: float = 0.0,
+                   limit: int | None = None) -> tuple[AmplitudeRow, ...]:
+    """Return basis-indexed amplitude details; q0 is least significant."""
+    return inspect_amplitudes(statevector, threshold=threshold, limit=limit)[0]
+
+
+def compare_statevectors(reference, candidate) -> StatevectorComparison:
+    """Squared normalized overlap, independent of common global phase.
+
+    The phase of <reference|candidate> is meaningful as a relative global
+    phase only for phase-equivalent states; it is undefined for zero overlap.
+    """
+    from math import atan2, fsum
+    reference, candidate = tuple(reference), tuple(candidate)
+    if len(reference) != len(candidate):
+        raise QuantumDebugError(f"statevector dimensions differ: {len(reference)} != {len(candidate)}")
+    _, ref, ref_norm = _normalized_vector(reference)
+    _, cand, cand_norm = _normalized_vector(candidate)
+    overlaps = tuple(a.conjugate() * b for a, b in zip(ref, cand))
+    overlap = complex(fsum(v.real for v in overlaps), fsum(v.imag for v in overlaps))
+    fidelity = min(1.0, max(0.0, abs(overlap) ** 2))
     return StatevectorComparison(
         fidelity=fidelity,
-        global_phase_radians=phase,
-        reference_norm=math.sqrt(ref_norm_sq),
-        candidate_norm=math.sqrt(cand_norm_sq),
-        dimension=len(ref),
+        global_phase_radians=atan2(overlap.imag, overlap.real) if abs(overlap) > 1e-15 else None,
+        reference_norm=ref_norm, candidate_norm=cand_norm, dimension=len(ref),
     )

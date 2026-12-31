@@ -278,6 +278,13 @@ than a generic list.
 
 ## Machine learning, and what it is worth
 
+Open **Agents → Verification ML** in the native desktop to search for FIFO
+boundary cases, score unsigned overflow or draft a FIFO assertion. The
+[local verification experiments](docs/VERIFICATION_ML.md) include a
+Verilator replay for the [SystemVerilog demo](examples/fifo_demo/README.md).
+They use built-in examples and leave project signoff unchanged.
+The separate [RH experiment](docs/RH_AGENT.md) forecasts gaps between zeta zeros.
+
 `wengold learn` ships five methods over the graph: clustering, supervised triage,
 Q-learning for check ordering, regression and DBSCAN. **They are not equal, and the
 tool says which is which** — every method prints its own honest reading.
@@ -321,6 +328,10 @@ and `spimemio.v`: inject a fault, simulate, compare the output trace.
 **Three framings, three failures to beat guessing.** The waveform features do carry
 signal — `wengold learn waveform` separates clocks from data buses from tied-off
 nets at 18/19 correct with no labels — but that signal does not predict faults.
+
+For waveform learning, VCD is read directly. FST requires GTKWave's `fst2vcd` on
+PATH. Missing or failed conversion is reported as an error, not as an empty
+feature report. FST decoding is capped at 16 MiB of VCD output and 30 seconds.
 
 The structural reason is worth stating: a fault injected into RTL is present from
 time zero, so there is no "before" to warn from. Early-warning localisation assumes
@@ -704,6 +715,16 @@ from wengold.kernel import invariants
 violations = invariants.fuzz(range(400))   # 0
 ```
 
+## Multi-RAG for RTL and verification drafts
+
+Preview project-local evidence with `wengold multi-rag` or supply a Multi-RAG
+manifest in Linux Silicon Studio's **Local AI** tab. Retrieval combines
+SystemVerilog structure, specification excerpts, register maps and reviewed
+diagram captions. Source locations and conflicting register facts remain
+visible. Optional slang compiler feedback helps revise a draft without
+claiming proof, simulation or signoff. See the
+[Multi-RAG guide and runnable example](docs/MULTI_RAG.md).
+
 ## CLI
 
 ```bash
@@ -737,7 +758,10 @@ WENGOLD drives the tools a verification team already uses, in three groups — s
 [`wengold/tools/registry.py`](wengold/tools/registry.py):
 
 **01 · Simulation, debug and testbench** — VCS, Xcelium, Questa, Verilator,
-Verdi, SimVision, Verisium, GTKWave, cocotb, UVM.
+Xezim, Verdi, SimVision, Verisium, GTKWave, cocotb, UVM.
+
+Use `wengold xezim` for self-checking RTL or Accellera UVM tests with the
+optional open-source simulator. See the [Xezim setup and smoke tests](docs/XEZIM.md).
 
 **02 · Formal, emulation and FPGA** — JasperGold, VC Formal, OneSpin, ZeBu,
 Palladium, Veloce, Vivado, Quartus, Yosys, vManager.

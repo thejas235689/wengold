@@ -5,12 +5,14 @@ artifact is always a draft. Compiler/simulator evidence is displayed separately.
 """
 from __future__ import annotations
 
-import os
-
+from .native_model import model_controls
+from .qwen_cloud import QWEN_BACKEND
 from .ai_prompts import PROFILES
+from .multi_rag import MultiRAG
 from .eda_flows import inspect_manifest, execute_manifest
 from .ai_workbench import (generate, list_models, tool_status, validate_rtl, satya_check,
-                           satya_generate_uvm, rustdv_unit_check, rustdv_simulate, test_connection)
+                           satya_generate_uvm, satya_run, SATYA_BACKENDS,
+                           rustdv_unit_check, rustdv_simulate, test_connection)
 
 
 def create_ai_tab(root, QtCore, QtGui, QtWidgets, parent=None):
@@ -20,30 +22,22 @@ def create_ai_tab(root, QtCore, QtGui, QtWidgets, parent=None):
     outer.setSpacing(8)
 
     row = QtWidgets.QHBoxLayout()
-    backend = QtWidgets.QComboBox()
-    backend.setObjectName("aiBackend")
-    backend.addItems(["ollama", "openai"])
-    endpoint = QtWidgets.QLineEdit(os.environ.get("WENGOLD_LLM_URL",
-                                                "http://127.0.0.1:11434"))
-    endpoint.setObjectName("aiEndpoint")
-    model = QtWidgets.QComboBox()
-    model.setObjectName("aiModel")
-    model.setEditable(True)
-    env_model = os.environ.get("WENGOLD_LLM_MODEL", "qwen2.5-coder:7b")
-    model.addItem(env_model)
+    backend, endpoint, model, presets = model_controls(
+        QtCore, QtWidgets, "ai", discoverable=True, dhir=True)
     discover = QtWidgets.QPushButton("Connect / Models")
     discover.setObjectName("aiConnect")
     roundtrip = QtWidgets.QPushButton("Test Inference")
     roundtrip.setObjectName("aiTestInference")
     row.addWidget(QtWidgets.QLabel("Backend"))
     row.addWidget(backend)
-    row.addWidget(QtWidgets.QLabel("Local server"))
+    row.addWidget(QtWidgets.QLabel("Model endpoint"))
     row.addWidget(endpoint, 2)
     row.addWidget(QtWidgets.QLabel("Model"))
     row.addWidget(model, 2)
     row.addWidget(discover)
     row.addWidget(roundtrip)
     outer.addLayout(row)
+    outer.addLayout(presets)
 
     mode = QtWidgets.QComboBox()
     mode.setObjectName("aiDiscipline")
@@ -83,6 +77,52 @@ def create_ai_tab(root, QtCore, QtGui, QtWidgets, parent=None):
     actions.addStretch(1)
     outer.addLayout(actions)
 
+    pss_row = QtWidgets.QHBoxLayout()
+    pss_file = QtWidgets.QLineEdit()
+    pss_file.setObjectName("aiSatyaModel")
+    pss_file.setPlaceholderText("Project-relative .pss, .psf or .json")
+    pss_action = QtWidgets.QLineEdit()
+    pss_action.setPlaceholderText("Optional root action")
+    pss_seed = QtWidgets.QLineEdit("1")
+    pss_seed.setMaximumWidth(100)
+    pss_seed.setToolTip("Unsigned 64-bit solver seed")
+    pss_operation = QtWidgets.QComboBox()
+    pss_operation.setObjectName("aiSatyaOperation")
+    pss_operation.addItems(["parse", "check", "solve", "gen", "backends", "demo", "run", "campaign"])
+    pss_backend = QtWidgets.QComboBox()
+    pss_backend.setObjectName("aiSatyaBackend")
+    pss_backend.addItems(list(SATYA_BACKENDS))
+    pss_run = QtWidgets.QPushButton("Run Satya")
+    pss_run.setObjectName("aiSatyaRun")
+    for widget in (QtWidgets.QLabel("Satya PSS"), pss_file, pss_operation, pss_backend,
+                   pss_action, QtWidgets.QLabel("Seed"), pss_seed, pss_run):
+        pss_row.addWidget(widget)
+    outer.addLayout(pss_row)
+    campaign_row = QtWidgets.QHBoxLayout()
+    campaign_axes = QtWidgets.QLineEdit()
+    campaign_axes.setObjectName("aiSatyaAxes")
+    campaign_axes.setPlaceholderText("test.value=1,3; other.field=0,1")
+    campaign_skews = QtWidgets.QLineEdit("0")
+    campaign_skews.setObjectName("aiSatyaSkews")
+    campaign_skews.setPlaceholderText("-2,0,2")
+    campaign_tries = QtWidgets.QSpinBox()
+    campaign_tries.setObjectName("aiSatyaTries")
+    campaign_tries.setRange(1, 8)
+    campaign_tries.setValue(4)
+    for widget in (QtWidgets.QLabel("Campaign axes (; separates fields)"), campaign_axes,
+                   QtWidgets.QLabel("Skews (us)"), campaign_skews,
+                   QtWidgets.QLabel("Tries"), campaign_tries):
+        campaign_row.addWidget(widget)
+    outer.addLayout(campaign_row)
+
+    def update_campaign_controls():
+        enabled = pss_operation.currentText() == "campaign"
+        for widget in (campaign_axes, campaign_skews, campaign_tries):
+            widget.setEnabled(enabled)
+        pss_backend.setEnabled(pss_operation.currentText() == "gen")
+    pss_operation.currentTextChanged.connect(lambda _: update_campaign_controls())
+    update_campaign_controls()
+
     validation = QtWidgets.QHBoxLayout()
     testbench = QtWidgets.QLineEdit()
     testbench.setObjectName("aiTestbench")
@@ -106,6 +146,17 @@ def create_ai_tab(root, QtCore, QtGui, QtWidgets, parent=None):
     eda_row.addWidget(inspect_btn)
     outer.addLayout(eda_row)
 
+    rag_row = QtWidgets.QHBoxLayout()
+    rag_manifest = QtWidgets.QLineEdit()
+    rag_manifest.setObjectName("aiRagManifest")
+    rag_manifest.setPlaceholderText("Optional project-relative manifest, e.g. multi-rag.json")
+    rag_preview = QtWidgets.QPushButton("Preview Multi-RAG context")
+    rag_preview.setObjectName("aiRagPreview")
+    rag_row.addWidget(QtWidgets.QLabel("Multi-RAG"))
+    rag_row.addWidget(rag_manifest, 1)
+    rag_row.addWidget(rag_preview)
+    outer.addLayout(rag_row)
+
     preview = QtWidgets.QPlainTextEdit()
     preview.setObjectName("aiArtifactPreview")
     preview.setPlaceholderText("AI output appears here as DRAFT; review before use.")
@@ -116,7 +167,7 @@ def create_ai_tab(root, QtCore, QtGui, QtWidgets, parent=None):
     evidence.setReadOnly(True)
     evidence.setPlaceholderText("Tool evidence and connection status; no fabricated signoff.")
     outer.addWidget(evidence, 1)
-    status = QtWidgets.QLabel("Local AI disabled until a real model server responds")
+    status = QtWidgets.QLabel("No model inference has run")
     status.setObjectName("aiStatus")
     outer.addWidget(status)
 
@@ -136,16 +187,24 @@ def create_ai_tab(root, QtCore, QtGui, QtWidgets, parent=None):
                 elif self.op == "roundtrip":
                     result = test_connection(*self.values)
                 elif self.op == "generate":
-                    result = generate(*self.values[:5])
-                    if self.values[0] == "RTL Design":
+                    rag = self.values[8]
+                    options = {"project_root": self.values[5], "rag_manifest": rag} if rag else {}
+                    result = generate(*self.values[:5], **options)
+                    if self.values[0] == "RTL Design" and not rag:
                         result["validation"] = validate_rtl(
                             result["text"], self.values[5], self.values[6], self.values[7])
+                elif self.op == "rag_preview":
+                    result = MultiRAG.load(self.values[0], self.values[1]).retrieve(self.values[2])
                 elif self.op == "validate":
                     result = validate_rtl(*self.values)
                 elif self.op == "satya":
                     result = satya_check(*self.values)
                 elif self.op == "satya_uvm":
                     result = satya_generate_uvm(*self.values)
+                elif self.op == "satya_run":
+                    path, model, operation, output, action, seed, options = self.values
+                    result = satya_run(path, model, operation, backend=output,
+                                       action=action, seed=seed, **options)
                 elif self.op == "rustdv":
                     result = rustdv_unit_check(*self.values)
                 elif self.op == "rustdv_sim":
@@ -163,14 +222,18 @@ def create_ai_tab(root, QtCore, QtGui, QtWidgets, parent=None):
     state = {"draft": None, "busy": False, "thread": None, "worker": None}
     page.aiState = state
 
+    buttons = (discover, roundtrip, generate_btn, compile_btn, satya_btn, uvm_btn,
+               rust_btn, rustsim_btn, eda_btn, inspect_btn, rag_preview, pss_run)
+
     def perform(op, values):
         if state["busy"]:
-            status.setText("A local AI or tool check is still running")
+            status.setText("An AI or tool check is still running")
             return
         state["busy"] = True
-        for btn in (discover, roundtrip, generate_btn, compile_btn, satya_btn, uvm_btn, rust_btn, rustsim_btn, eda_btn, inspect_btn):
+        for btn in buttons:
             btn.setEnabled(False)
-        status.setText("Running " + op + " (real local execution)…")
+        cloud = op in ("roundtrip", "generate") and backend.currentText() == QWEN_BACKEND
+        status.setText("Running " + op + (" using Alibaba Cloud…" if cloud else " locally…"))
         thread = QtCore.QThread(page)
         worker = Worker(op, values)
         state["thread"], state["worker"] = thread, worker
@@ -186,17 +249,30 @@ def create_ai_tab(root, QtCore, QtGui, QtWidgets, parent=None):
                     evidence.setPlainText("Server replied but reports zero models.")
                 else:
                     evidence.setPlainText("Local server models: " + ", ".join(result["models"]))
-            elif op == "satya_uvm" and result.get("ok"):
+            elif op in ("satya_uvm", "satya_run") and result.get("generated"):
                 preview.setPlainText(result["code"])
-                evidence.setPlainText("SATYA UVM GENERATED · UNVERIFIED\n" + result.get("note", ""))
+                report = {k: v for k, v in result.items() if k != "code"}
+                evidence.setPlainText(json.dumps(report, indent=2))
+            elif op == "satya_run" and ("trace" in result or "artifacts" in result):
+                report = dict(result)
+                if "trace" in result:
+                    preview.setPlainText(report.pop("trace"))
+                else:
+                    preview.setPlainText(result["artifacts"]["manifest.json"]["code"])
+                    report["artifacts"] = {
+                        name: {k: v for k, v in artifact.items() if k != "code"}
+                        for name, artifact in result["artifacts"].items()
+                    }
+                evidence.setPlainText(json.dumps(report, indent=2))
             elif op == "generate":
                 state["draft"] = result
                 preview.setPlainText(result["text"])
-                import json
+                report = {"validation": result["validation"]}
+                if "retrieval" in result:
+                    report["retrieval"] = result["retrieval"]
                 evidence.setPlainText(
                     "AI-GENERATED DRAFT | " + result["model"] + " | sha256 " +
-                    result["sha256"] + "\n" +
-                    json.dumps(result.get("validation"), indent=2))
+                    result["sha256"] + "\n" + json.dumps(report, indent=2))
                 if isinstance(result.get("validation"), dict):
                     if result["validation"]["status"] == "simulation_completed":
                         status.setText("Simulation completed; testbench quality and signoff not proven")
@@ -215,7 +291,7 @@ def create_ai_tab(root, QtCore, QtGui, QtWidgets, parent=None):
 
         def finish():
             state["busy"] = False
-            for btn in (discover, roundtrip, generate_btn, compile_btn, satya_btn, uvm_btn, rust_btn):
+            for btn in buttons:
                 btn.setEnabled(True)
             thread.quit()
 
@@ -225,13 +301,6 @@ def create_ai_tab(root, QtCore, QtGui, QtWidgets, parent=None):
         thread.finished.connect(thread.deleteLater)
         thread.start()
 
-    def choose_backend(selected):
-        if selected == "ollama":
-            endpoint.setText("http://127.0.0.1:11434")
-        else:
-            endpoint.setText("http://127.0.0.1:8080/v1")
-
-    backend.currentTextChanged.connect(choose_backend)
     discover.clicked.connect(lambda: perform("connect", (backend.currentText(),
                                                          endpoint.text().strip())))
     roundtrip.clicked.connect(lambda: perform(
@@ -239,7 +308,11 @@ def create_ai_tab(root, QtCore, QtGui, QtWidgets, parent=None):
     generate_btn.clicked.connect(lambda: perform(
         "generate", (mode.currentText(), task.toPlainText(), backend.currentText(),
                      endpoint.text().strip(), model.currentText().strip(),
-                     root, testbench.text().strip(), top.text().strip())))
+                     root, testbench.text().strip(), top.text().strip(),
+                     rag_manifest.text().strip())))
+    rag_preview.clicked.connect(lambda: perform(
+        "rag_preview", (root, rag_manifest.text().strip() or "multi-rag.json",
+                        task.toPlainText())))
 
     def check_rtl():
         if mode.currentText() != "RTL Design":
@@ -255,14 +328,37 @@ def create_ai_tab(root, QtCore, QtGui, QtWidgets, parent=None):
 
     compile_btn.clicked.connect(check_rtl)
 
+    def pss_path():
+        return pss_file.text().strip() or testbench.text().strip()
+
+    def run_pss():
+        try:
+            seed = int(pss_seed.text().strip())
+        except ValueError:
+            evidence.setPlainText("Satya seed must be an unsigned 64-bit integer.")
+            return
+        options = {}
+        if pss_operation.currentText() == "campaign":
+            try:
+                options = {"axes": tuple(a.strip() for a in campaign_axes.text().split(";") if a.strip()),
+                           "skews": tuple(int(v.strip()) for v in campaign_skews.text().split(",")),
+                           "tries": campaign_tries.value()}
+            except ValueError:
+                evidence.setPlainText("Campaign skews must be comma-separated integers.")
+                return
+        perform("satya_run", (root, pss_path(), pss_operation.currentText(),
+                              pss_backend.currentText(), pss_action.text().strip(), seed, options))
+
+    pss_run.clicked.connect(run_pss)
+
     def check_pss():
         if mode.currentText() != "Portable Stimulus / Satya":
             evidence.setPlainText("Choose Portable Stimulus / Satya first.")
             return
-        perform("satya", (root, testbench.text().strip()))
+        perform("satya", (root, pss_path()))
 
     satya_btn.clicked.connect(check_pss)
-    uvm_btn.clicked.connect(lambda: perform("satya_uvm", (root, testbench.text().strip())))
+    uvm_btn.clicked.connect(lambda: perform("satya_uvm", (root, pss_path())))
     rust_btn.clicked.connect(lambda: perform("rustdv", (root, top.text().strip())))
     rustsim_btn.clicked.connect(lambda: perform("rustdv_sim",
                                                (root, top.text().strip(), "icarus")))

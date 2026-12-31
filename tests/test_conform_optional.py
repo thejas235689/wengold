@@ -15,10 +15,20 @@ import pytest
 REPO = Path(__file__).resolve().parent.parent
 
 
+BLOCK_PYSLANG = '''
+import sys
+class Block:
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname.split(".", 1)[0] == "pyslang":
+            raise ModuleNotFoundError("blocked for this test", name=fullname)
+        return None
+sys.meta_path.insert(0, Block())
+'''
+
+
 def test_conform_imports_without_pyslang():
     """Importing the module must work; only *parsing* may need pyslang."""
-    code = '''
-import sys
+    code = BLOCK_PYSLANG + '''
 # Python 3.12 removed the legacy meta_path find_module() fallback.
 # Setting the optional package to None makes imports fail consistently on
 # every supported Python version, even when the distribution is installed.
@@ -36,7 +46,7 @@ print("imported", c._HAVE_SLANG)
 def test_parsing_without_pyslang_refuses_clearly():
     """It must refuse, not imitate the check with a regex — a regex would report
     conformance it had not established."""
-    code = '''
+    code = BLOCK_PYSLANG + '''
 import sys
 sys.modules["pyslang"] = None
 from wengold.generate.conform import _parse
@@ -58,13 +68,14 @@ def test_vibe_does_not_traceback_without_pyslang(tmp_path):
     spec = REPO / "examples" / "timer" / "timer.spec.yaml"
     if not spec.exists():
         pytest.skip("no example spec")
-    code = '''
-import sys
-sys.modules["pyslang"] = None
-sys.argv = ["wengold", "vibe", %r, "--out", %r]
-from wengold.cli import main
-raise SystemExit(main())
-''' % (str(spec), str(tmp_path / "out"))
+    body = (
+        "import sys\n"
+        "sys.modules['pyslang'] = None\n"
+        f"sys.argv = ['wengold', 'vibe', {str(spec)!r}, '--out', {str(tmp_path / 'out')!r}]\n"
+        "from wengold.cli import main\n"
+        "raise SystemExit(main())\n"
+    )
+    code = BLOCK_PYSLANG + "\n" + body
     r = subprocess.run([sys.executable, "-c", code], cwd=REPO,
                        capture_output=True, text=True, timeout=180,
                        env={**os.environ, "PYTHONPATH": str(REPO)})
