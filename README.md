@@ -181,6 +181,12 @@ A real proof loop, with no external tool required:
 wengold formal examples/formal/counter.sv --property "count <= MAX" --reset rst_n --sva
 ```
 
+For explicit SystemVerilog package sources, the optional native Yosys/slang
+engines `yosys-slang` and `yosys-slang-bmc` check combinational predicates or
+bounded single-clock synchronous-reset predicates respectively. See
+[package-aware formal SAT](docs/FORMAL_PACKAGE_SAT.md) for commands, exact
+assumptions, exit statuses and limits. A bounded pass is not an unbounded proof.
+
 **The honest limit.** This front-end covers the subset above — register-level RTL.
 It does not accept a full core: on CV32E40P it covers 2 files of 125, and on
 OpenTitan 0 of 165. Everything outside the subset is reported UNKNOWN, which is why
