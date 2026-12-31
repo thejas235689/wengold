@@ -3,7 +3,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any
-from quantum.core.circuit_ir import Circuit, validate_circuit
+from quantum.core.circuit_ir import Circuit, NOISE_CHANNELS, validate_circuit
 
 class BackendUnavailable(RuntimeError):
     pass
@@ -20,6 +20,23 @@ def validate_local_workload(circuit: Circuit, shots: int) -> None:
     measured_bits = sum(len(op.targets) for op in circuit.operations if op.gate.upper() == "MEASURE")
     if measured_bits and shots * (measured_bits + circuit.num_clbits) > 20_000_000:
         raise BackendUnavailable("measurement workload exceeds the local shot/bit budget")
+
+
+def noise_channels(circuit: Circuit, shots: int) -> list[str]:
+    """Validate the extra density-matrix cost before an SDK allocates a circuit.
+
+    Budget treats even terminal reads pessimistically as repeated density work;
+    it does not assume provider optimizations or present them as universal.
+    """
+    channels = sorted({op.gate.upper() for op in circuit.operations} & NOISE_CHANNELS)
+    if channels:
+        if circuit.num_qubits > 10:
+            raise BackendUnavailable("explicit noise is limited to 10 qubits")
+        measured = any(op.gate.upper() == "MEASURE" for op in circuit.operations)
+        repetitions = shots if measured else 1
+        if (1 << (2 * circuit.num_qubits)) * len(circuit.operations) * repetitions > 100_000_000:
+            raise BackendUnavailable("explicit noise exceeds the local density-work budget")
+    return channels
 
 
 def encode_density_matrix(density):

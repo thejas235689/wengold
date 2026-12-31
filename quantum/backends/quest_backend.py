@@ -12,7 +12,7 @@ import uuid
 import numpy as np
 
 from .base import Backend, BackendUnavailable, SimulationResult, validate_local_workload
-from quantum.core.circuit_ir import Circuit
+from quantum.core.circuit_ir import Circuit, NOISE_CHANNELS
 
 try:
     from . import _quest_bridge
@@ -50,6 +50,8 @@ class QuESTBackend(Backend):
         if shots < 1:
             raise ValueError("shots must be positive")
 
+        if any(op.gate.upper() in NOISE_CHANNELS for op in circuit.operations):
+            raise BackendUnavailable("QuEST CPU adapter does not support explicit noise channels")
         measured = [op for op in circuit.operations if op.gate.upper() == "MEASURE"]
         if measured:
             first_measure = next(i for i, op in enumerate(circuit.operations)

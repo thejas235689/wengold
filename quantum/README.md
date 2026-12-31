@@ -21,6 +21,7 @@ QuEST is a native C/C++ dependency and is built separately; see [quantum/native/
 - Validation for qubit bounds, duplicate IDs, gate arity and parameter shape.
 - Qiskit and Cirq adapters, plus an optional QuEST v4.2.0 pybind11 CPU bridge (20-qubit desktop safety cap).
 - PyQt6 drag-and-drop editor with backend selector, shot control and QThread simulation execution.
+- Explicit single-qubit noise channels in Qiskit Aer and Cirq with bounded exact density ensembles and sampled counts; see [channel definitions and limits](../docs/QUANTUM_DESIGN_STUDIO.md#explicit-local-noise-channels).
 - Bloch-sphere reduced-state vectors, Q-sphere probability/relative-phase points and measurement histograms.
 - Strict OpenQASM 3 supported-subset import/export; unsupported syntax raises a validation error instead of being silently dropped.
 - Initial gate-by-gate debugger service: replays unitary circuit prefixes and captures statevector/probability snapshots at the initial state and after each operation.

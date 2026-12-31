@@ -7,7 +7,7 @@ import uuid
 from copy import deepcopy
 from math import isfinite, pi
 
-from quantum.core.circuit_ir import Circuit, Operation, validate_circuit
+from quantum.core.circuit_ir import Circuit, NOISE_CHANNELS, Operation, validate_circuit
 from quantum.core.openqasm3 import export_openqasm3, import_openqasm3
 
 
@@ -15,6 +15,8 @@ _MAX_EDITOR_QUBITS = 20
 _MAX_EDITOR_OPERATIONS = 512
 _MAX_DOCUMENT_BYTES = 2 * 1024 * 1024
 _ROTATIONS = {"RX", "RY", "RZ", "RXX", "RYY", "RZZ"}
+_NOISE_LABELS = {"BIT_FLIP": "BF", "PHASE_FLIP": "PF", "DEPOLARIZING": "DP",
+                 "AMPLITUDE_DAMPING": "AD", "PHASE_DAMPING": "PD"}
 
 
 def _read_project(path):
@@ -43,6 +45,8 @@ def build_editor(QtWidgets):
         "RX": 1, "RY": 1, "RZ": 1, "CNOT": 2, "CZ": 2,
         "SWAP": 2, "CCX": 3, "CSWAP": 3, "MEASURE": 1,
     }
+
+    gate_arity.update({gate: 1 for gate in NOISE_CHANNELS})
 
     class GateButton(QtWidgets.QPushButton):
         def __init__(self, gate, parent=None):
@@ -79,6 +83,7 @@ def build_editor(QtWidgets):
             self.circuit_id = "quantum-editor"
             self.circuit_metadata = {}
             self.angle = pi / 2
+            self.noise_probability = 0.1
             self.on_edit = lambda: None
             self.debug_operation_id = None
             self.setMinimumSize(650, 320)
@@ -132,7 +137,8 @@ def build_editor(QtWidgets):
             self.on_edit()
             self.operations.append({
                 "id": uuid.uuid4().hex, "gate": gate, "qubits": qubits,
-                "column": column, "params": (self.angle,) if gate in _ROTATIONS else (),
+                "column": column, "params": ((self.angle,) if gate in _ROTATIONS else
+                           (self.noise_probability,) if gate in NOISE_CHANNELS else ()),
             })
             if gate == "MEASURE":
                 self.num_clbits = max(self.num_clbits, anchor + 1)
@@ -188,7 +194,7 @@ def build_editor(QtWidgets):
                 else:
                     params = item.get("params", ())
                     if any(not isfinite(value) for value in params):
-                        raise ValueError("rotation angle must be finite")
+                        raise ValueError("operation parameter must be finite")
                     op = Operation(item["id"], gate, targets=(qubits[0],), params=params)
                 operations.append(op)
             circuit = Circuit(self.circuit_id, self.num_qubits, tuple(operations),
@@ -235,8 +241,15 @@ def build_editor(QtWidgets):
                         self.scene.addLine(x - 8, y + 8, x + 8, y - 8)
                 else:
                     rect_y = ys[0] - 19
-                    self.scene.addRect(x - 24, rect_y, 48, 38)
-                    self.scene.addText(gate).setPos(x - 18, rect_y + 6)
+                    box = self.scene.addRect(x - 24, rect_y, 48, 38)
+                    label = self.scene.addText(_NOISE_LABELS.get(gate, gate))
+                    label.setPos(x - 18, rect_y + 6)
+                    if gate in NOISE_CHANNELS:
+                        params = item["op"].params if "op" in item else item["params"]
+                        tip = f"{gate} · p = {params[0]:.6g}"
+                        box.setToolTip(tip)
+                        label.setToolTip(tip)
+                        box.setBrush(QtGui.QBrush(QtGui.QColor("#fde68a")))
                 if item["id"] == self.debug_operation_id:
                     top, bottom = min(ys) - 26, max(ys) + 26
                     highlight = self.scene.addRect(
@@ -328,14 +341,38 @@ def build_editor(QtWidgets):
         file_controls.addWidget(widget)
     outer.addLayout(file_controls)
 
+    noise_controls = QtWidgets.QHBoxLayout()
+    noise_combo = QtWidgets.QComboBox()
+    for gate in sorted(NOISE_CHANNELS):
+        noise_combo.addItem(gate.replace("_", " ").title(), gate)
+    noise_input = QtWidgets.QDoubleSpinBox()
+    noise_input.setRange(0.0, 1.0)
+    noise_input.setDecimals(6)
+    noise_input.setSingleStep(0.01)
+    noise_input.setValue(0.1)
+    noise_button = GateButton(noise_combo.currentData())
+    noise_button.setText("Drag noise onto wire")
+    noise_button.setToolTip("Insert an explicit channel at the chosen operation position.")
+    noise_combo.currentIndexChanged.connect(
+        lambda _: setattr(noise_button, "gate", noise_combo.currentData()))
+    noise_controls.addWidget(QtWidgets.QLabel("Explicit noise (Qiskit / Cirq)"))
+    noise_controls.addWidget(noise_combo)
+    noise_controls.addWidget(QtWidgets.QLabel("Probability p"))
+    noise_controls.addWidget(noise_input)
+    noise_controls.addWidget(noise_button)
+    noise_controls.addStretch()
+    outer.addLayout(noise_controls)
+
     content = QtWidgets.QHBoxLayout()
     palette = QtWidgets.QVBoxLayout()
     palette.addWidget(QtWidgets.QLabel("GATE LIBRARY"))
     for gate in gate_arity:
-        palette.addWidget(GateButton(gate))
+        if gate not in NOISE_CHANNELS:
+            palette.addWidget(GateButton(gate))
     palette.addStretch(1)
     canvas = CircuitCanvas()
     angle_input.valueChanged.connect(lambda value: setattr(canvas, "angle", value))
+    noise_input.valueChanged.connect(lambda value: setattr(canvas, "noise_probability", value))
     content.addLayout(palette)
 
     tabs = QtWidgets.QTabWidget()
@@ -508,6 +545,9 @@ def build_editor(QtWidgets):
     def finish_job(worker):
         root._workers.remove(worker)
         run_button.setEnabled(True)
+        noise_combo.setEnabled(True)
+        noise_input.setEnabled(True)
+        noise_button.setEnabled(True)
         debug_button.setEnabled(True)
         replay_button.setEnabled(True)
         seed_input.setEnabled(True)
@@ -519,6 +559,9 @@ def build_editor(QtWidgets):
         worker.deleteLater()
 
     def protect_circuit():
+        noise_combo.setEnabled(False)
+        noise_input.setEnabled(False)
+        noise_button.setEnabled(False)
         replay_button.setEnabled(False)
         seed_input.setEnabled(False)
         shot_input.setEnabled(False)
@@ -655,7 +698,9 @@ def build_editor(QtWidgets):
             duration = result.execution_time_ms
             duration_text = f"{duration:.2f} ms" if duration is not None else "time unavailable"
             shot_text = (f"{result.shots} shots" if result.shots is not None else
-                         "statevector" if result.statevector is not None else "probabilities only")
+                         "statevector" if result.statevector is not None else
+                         "density matrix + probabilities" if result.density_matrix is not None
+                         else "exact probabilities only")
             status_label.setText(
                 f"{result.backend} {result.status} · {duration_text} · {shot_text}"
             )
@@ -684,6 +729,7 @@ def build_editor(QtWidgets):
     root.undo_button = undo_button
     root.redo_button = redo_button
     root.canvas = canvas
+    root.noise_combo, root.noise_input, root.noise_button = noise_combo, noise_input, noise_button
     root.to_circuit = canvas.to_circuit
     root.state_visualizer = state_visualizer
     root.set_statevector = state_visualizer.set_statevector
