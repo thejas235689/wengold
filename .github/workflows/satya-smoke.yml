@@ -22,8 +22,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: thejas235689/satya
-          # Satya v0.88.0 plus verified feature-proof fixes; exact merged upstream commit.
-          ref: 2f35968546314810bf22376b91e85db25446929d
+          # Pinned verified upstream native runtime and campaign integration.
+          ref: 90d1ca297b27f26d3fbbc623d1dff8c007b44f70
           path: upstream-satya
           persist-credentials: false
       - name: Build and test Satya
