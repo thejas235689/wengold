@@ -21,6 +21,13 @@ class BackendCheckTest(unittest.TestCase):
             status = quantum_app.main(["--check-backends", *args])
         return status, json.loads(out.getvalue())
 
+    def test_discovery_is_not_a_successful_backend_smoke(self):
+        from quantum.backends import registry
+        with patch.object(registry, "_installed", return_value=True):
+            rows = registry.available_backends()
+        self.assertEqual({row["status"] for row in rows.values()}, {"detected_unverified"})
+        self.assertTrue(all(row["installed"] for row in rows.values()))
+
     def test_missing_optional_and_required(self):
         with patch.object(backend_check, "available_backends", return_value=discovery()):
             code, data = self.invoke()

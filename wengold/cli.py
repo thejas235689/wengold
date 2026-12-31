@@ -128,19 +128,46 @@ def cmd_classify(args) -> int:
 
 def cmd_formal(args) -> int:
     from .formal import Property, prove
+    if args.engine in {"yosys-slang", "yosys-slang-bmc"}:
+        from .formal.package_sat import prove_package, SequentialConfig
+        from .formal.rtl_model import UnsupportedConstruct
+        sequential = None
+        if args.sva:
+            print("  cannot prove: external package SAT checks state predicates, not generated SVA")
+            return 2
+        if args.engine == "yosys-slang-bmc":
+            sequential = SequentialConfig(args.clock, args.reset, getattr(args, "reset_active", None), args.depth)
+        elif args.clock or args.reset or getattr(args, "reset_active", None):
+            print("  cannot prove: yosys-slang is combinational only; use yosys-slang-bmc for explicit clock/reset")
+            return 2
+        try:
+            results = prove_package(args.file, getattr(args, "source", []) or [],
+                                    args.property, timeout=getattr(args, "timeout", 30),
+                                    sequential=sequential)
+        except (OSError, UnsupportedConstruct) as exc:
+            print(f"  cannot prove: {exc}")
+            return 2
+        for i, result in enumerate(results):
+            print(f"  {result.status:>8}  p{i}  {args.engine}  {result.detail}")
+            if result.status == "fail":
+                print(result.evidence)
+        return 0 if all(result.status in {"proof", "bounded"} for result in results) else 1
+    if getattr(args, "source", None) or getattr(args, "reset_active", None):
+        print("  --source/--reset-active require an explicit external yosys-slang package SAT engine")
+        return 2
     text = _read(args.file)
     # The bounded in-process RTL model has no package resolution. Returning an
     # ordinary "unknown" for this known unsupported construct hides the actual
     # blocker in CI and wastes a verification engineer's debug time.
     import re as _re
     uncommented = _re.sub(r"/\*.*?\*/|//[^\n]*", " ", text, flags=_re.S)
-    if _re.search(r"\bimport\s+[A-Za-z_]\w*\s*::", uncommented):
+    if _re.search(r"\b[A-Za-z_]\w*\s*::", uncommented + "\n" + "\n".join(args.property)):
         print("  cannot prove: this formal frontend does not resolve "
-              "SystemVerilog package imports (pkg::*).")
-        print("  Use a package-aware, externally elaborated formal flow; "
-              "do not treat UNKNOWN as a proof or failure.")
+              "SystemVerilog package imports (pkg::*) or scoped references.")
+        print("  Use a package-aware, externally elaborated formal flow; opt in with "
+              "--engine yosys-slang or yosys-slang-bmc and --source pkg.sv. Do not treat UNKNOWN as a proof or failure.")
         return 2
-    props = [Property.safety(f"p{i}", expr, clock=args.clock, reset=args.reset)
+    props = [Property.safety(f"p{i}", expr, clock=args.clock or "clk", reset=args.reset)
              for i, expr in enumerate(args.property)]
     from .formal.rtl_model import UnsupportedConstruct
     try:
@@ -1687,9 +1714,15 @@ def main(argv=None) -> int:
     p.add_argument("file")
     p.add_argument("--property", action="append", required=True,
                    help="an expression to prove (repeatable)")
-    p.add_argument("--clock", default="clk")
+    p.add_argument("--clock", default=None, help="clock name (default clk for in-process engines)")
     p.add_argument("--reset", default=None)
-    p.add_argument("--engine", default="auto", choices=["auto", "explicit", "z3"])
+    p.add_argument("--reset-active", choices=["low", "high"], default=None,
+                   help="explicit polarity for external synchronous bounded check")
+    p.add_argument("--engine", default="auto", choices=["auto", "explicit", "z3", "yosys-slang", "yosys-slang-bmc"])
+    p.add_argument("--source", action="append", default=[],
+                   help="package source file in dependency order (external engines only)")
+    p.add_argument("--timeout", type=int, default=30,
+                   help="per-expression timeout in seconds (external engines only)")
     p.add_argument("--depth", type=int, default=12)
     p.add_argument("--budget", type=int, default=3)
     p.add_argument("--sva", action="store_true", help="also print the generated SVA")
