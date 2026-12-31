@@ -1,0 +1,78 @@
+`timescale 1ns/1ns
+// Generated fragments are inserted into a temporary copy by replay.py.
+module verification_ml #(
+    parameter int ADDR_W = 2,
+    parameter int WIDTH = 8
+);
+    localparam int DEPTH = 1 << ADDR_W;
+    bit clk, rst_n, wr_en, rd_en;
+    logic full, empty;
+    logic [7:0] wr_data, rd_data;
+    byte unsigned model[$];
+    int cycles, vectors;
+    bit saw_overflow, saw_underflow, saw_full_both, saw_empty_both;
+    sync_fifo #(.ADDR_W(ADDR_W)) dut (.*);
+    always #5 clk = !clk;
+
+    // INSERT_ASSERTIONS
+
+    // Compare a bounded SystemVerilog calculation with Python's exact
+    // reference truncated to WIDTH. The model's score never drives a check.
+    function automatic logic [WIDTH-1:0] power(input int base, exponent);
+        power = 1;
+        repeat (exponent) power = power * WIDTH'(base);
+    endfunction
+
+    task automatic check_power(input int a, x, b, y, c, z,
+                               input logic [WIDTH-1:0] lhs, rhs);
+        assert (power(a, x) + power(b, y) === lhs && power(c, z) === rhs)
+            else $fatal(1, "power vector %0d", vectors);
+        vectors++;
+    endtask
+
+    task automatic step(input bit wr, rd, input byte unsigned data);
+        bit push, pop;
+        byte unsigned expected;
+        wr_en = wr;
+        rd_en = rd;
+        wr_data = data;
+        push = wr && model.size() < DEPTH;
+        pop = rd && model.size() > 0;
+        if (pop) expected = model.pop_front();
+        if (push) model.push_back(data);
+        @(posedge clk);
+        if (full && wr && !rd) saw_overflow = 1;
+        if (empty && rd && !wr) saw_underflow = 1;
+        if (full && wr && rd) saw_full_both = 1;
+        if (saw_full_both && empty && wr && rd) saw_empty_both = 1;
+        #1;
+        assert (full === (model.size() == DEPTH) && empty === (model.size() == 0))
+            else $fatal(1, "flag mismatch at cycle %0d", cycles + 1);
+        if (pop)
+            assert (rd_data === expected) else $fatal(1, "data mismatch at cycle %0d", cycles + 1);
+        cycles++;
+        @(negedge clk);
+    endtask
+
+    initial begin
+        // INSERT_VECTORS
+        @(negedge clk);
+        assert (empty && !full) else $fatal(1, "reset flags");
+        rst_n = 1;
+        // INSERT_TRACE
+        assert (saw_full_both && saw_empty_both)
+            else $fatal(1, "learned trace missed ordered targets");
+        $display("Learned trace hit both targets in %0d cycles", cycles);
+
+        // Drain the last write, try an extra read, fill and try an extra
+        // write. Drain again to check the rejected write preserved ordering.
+        repeat (2) step(0, 1, 0);
+        for (int i = 0; i < DEPTH; i++) step(1, 0, 8'(i + 128));
+        step(1, 0, 'hff);
+        repeat (DEPTH) step(0, 1, 0);
+        step(0, 0, 0);  // sample the final next-cycle assertion
+        assert (saw_overflow && saw_underflow) else $fatal(1, "missing boundary stimulus");
+        $display("PASS: %0d FIFO cycles, 5 assertion templates, %0d power vectors", cycles, vectors);
+        $finish;
+    end
+endmodule

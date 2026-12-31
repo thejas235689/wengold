@@ -55,7 +55,18 @@ if [ "$WITH_FORMAL" = 1 ]; then
 else
     "$VPY" -m pip install 'PyQt6>=6.6,<7' 'pyslang>=9' 'numpy>=1.24'
 fi
-QT_QPA_PLATFORM=offscreen "$VPY" -c 'from PyQt6 import QtWidgets; assert QtWidgets.QApplication'
+if ! qt_check=$(QT_QPA_PLATFORM=offscreen "$VPY" -c     'from PyQt6 import QtWidgets; assert QtWidgets.QApplication' 2>&1); then
+    printf '%s\n' "$qt_check" >&2
+    echo "ERROR: installed PyQt6 could not load its native libraries." >&2
+    case "$qt_check" in
+        *libdbus-1.so.3*)
+            echo "Rocky/RHEL: sudo dnf install dbus-libs" >&2
+            echo "Debian/Ubuntu: sudo apt install libdbus-1-3" >&2
+            ;;
+    esac
+    echo "See docs/INSTALL-ROCKY.md or linux/README.md for the native dependencies." >&2
+    exit 1
+fi
 
 # Use the exact environment that owns Qt to install the launcher, rather than
 # whichever python3 the OS chooses for its default Python installation.
