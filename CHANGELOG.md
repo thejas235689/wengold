@@ -14,6 +14,23 @@ what the tags are for.
 
 ---
 
+## [0.73.1] — 2026-12-31
+
+### Packaging and release gates
+
+- Patch release of the reviewed WENGOLD main containing the merged Quantum
+  Studio, Loop & Stitch and verification-evidence improvements since the
+  immutable v0.73.0 tag.
+- Check the exact version tag, both source version declarations, and wheel
+  and source-distribution metadata before publication.
+- Verify the installed wheel and both console entry points outside the source
+  checkout, including a headless Quantum Studio backend diagnostic.
+- Separate package building from the privileged PyPI upload and enable
+  job-scoped trusted-publishing OIDC. PyPI publisher registration remains a
+  maintainer prerequisite; see [the release checklist](docs/PYPI_RELEASE.md).
+
+---
+
 ## [0.73.0] — 2026-12-17
 
 ### Assumptions a learned result rests on
