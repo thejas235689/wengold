@@ -18,13 +18,13 @@ class CirqBackend(Backend):
         except ImportError as exc:
             raise BackendUnavailable("Install optional simulator dependencies: pip install 'wengold[quantum]'") from exc
         self.cirq = cirq
-        self.cache_identity = ("cirq-statevector-v2", cirq.__version__, "complex128")
+        self.cache_identity = ("cirq-statevector-v3", cirq.__version__, "complex128")
 
     def capabilities(self):
         return {
             "statevector": True, "sampling": True, "noise": True, "hardware": False,
             "supported_gates": [
-                "I", "H", "X", "Y", "Z", "S", "T", "RX", "RY", "RZ",
+                "I", "H", "X", "Y", "Z", "S", "SDG", "T", "TDG", "RX", "RY", "RZ",
                 "CNOT", "CX", "CZ", "SWAP", "CCX", "TOFFOLI", "CSWAP", "MEASURE", "RESET", "BARRIER", *sorted(NOISE_CHANNELS),
             ],
         }
@@ -63,8 +63,8 @@ class CirqBackend(Backend):
                 operations.append(c.CZ(*targets))
             elif gate == "SWAP":
                 operations.append(c.SWAP(*targets))
-            elif gate in {"I", "H", "X", "Y", "Z", "S", "T", "RX", "RY", "RZ"}:
-                fixed = {"I": c.I, "H": c.H, "X": c.X, "Y": c.Y, "Z": c.Z, "S": c.S, "T": c.T}
+            elif gate in {"I", "H", "X", "Y", "Z", "S", "SDG", "T", "TDG", "RX", "RY", "RZ"}:
+                fixed = {"I": c.I, "H": c.H, "X": c.X, "Y": c.Y, "Z": c.Z, "S": c.S, "SDG": c.S**-1, "T": c.T, "TDG": c.T**-1}
                 gate_obj = fixed[gate] if gate in fixed else {
                     "RX": c.rx, "RY": c.ry, "RZ": c.rz
                 }[gate](float(params[0]))

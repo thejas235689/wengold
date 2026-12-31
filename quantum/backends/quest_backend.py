@@ -47,8 +47,8 @@ class QuESTBackend(Backend):
     def capabilities(self):
         return {
             "statevector": True, "sampling": True, "density_matrix": False,
-            "noise": False, "hardware": False, "gpu": "QuEST-build-dependent",
-            "mpi": "QuEST-build-dependent",
+            "noise": False, "hardware": False, "gpu": False, "mpi": False,
+            "accelerator_note": "This adapter implements CPU execution only; GPU and MPI are not supported.",
             "supported_gates": [
                 "I", "H", "X", "Y", "Z", "S", "SDG", "T", "TDG",
                 "RX", "RY", "RZ", "CNOT", "CX", "CZ", "SWAP",
