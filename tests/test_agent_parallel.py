@@ -85,3 +85,52 @@ def test_concurrency_is_bounded():
     tasks = [AgentTask(str(i), "agent", "work") for i in range(8)]
     ParallelAgentRunner(run_agent, max_workers=2).run(tasks)
     assert peak == 2
+
+
+def test_disconnected_cycle_rejected_before_any_callback():
+    invoked = []
+    runner = ParallelAgentRunner(lambda task, deps, context: invoked.append(task.task_id))
+    with pytest.raises(ValueError, match="dependency cycle"):
+        runner.run([
+            AgentTask("independent", "tool", "must not run"),
+            AgentTask("a", "rtl", "", depends_on=("b",)),
+            AgentTask("b", "sva", "", depends_on=("a",)),
+            AgentTask("downstream", "review", "", depends_on=("a",)),
+        ])
+    assert invoked == []
+
+
+def test_duplicate_dependency_rejected_before_any_callback():
+    invoked = []
+    runner = ParallelAgentRunner(lambda task, deps, context: invoked.append(task.task_id))
+    with pytest.raises(ValueError, match="duplicate dependencies"):
+        runner.run([AgentTask("a", "rtl", ""), AgentTask("b", "sva", "", depends_on=("a", "a"))])
+    assert invoked == []
+
+
+def test_dependency_graph_and_result_status_are_not_mutable_by_callbacks():
+    from dataclasses import FrozenInstanceError
+
+    original = ["a"]
+    dependent = AgentTask("b", "review", "", depends_on=original)
+    original.append("not-a-task")
+    assert dependent.depends_on == ("a",)
+
+    def run_agent(task, deps, context):
+        if task.task_id == "b":
+            assert set(deps) == {"a"}
+            with pytest.raises(TypeError):
+                deps["fake"] = deps["a"]
+            with pytest.raises(FrozenInstanceError):
+                deps["a"].status = "failed"
+        return task.task_id
+
+    results = ParallelAgentRunner(run_agent, max_workers=2).run([
+        AgentTask("a", "tool", ""), dependent])
+    assert [result.status for result in results] == ["completed", "completed"]
+
+
+@pytest.mark.parametrize("workers", [0, -1, True, 1.5])
+def test_invalid_worker_limit_is_rejected(workers):
+    with pytest.raises(ValueError, match="positive integer"):
+        ParallelAgentRunner(lambda task, deps, ctx: None, max_workers=workers)

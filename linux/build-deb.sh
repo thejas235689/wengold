@@ -16,7 +16,10 @@ HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 REPO=$(dirname -- "$HERE")
 OUT=${OUT:-$REPO/dist}
 
-[ -d "$REPO/$APP" ] || { echo "no $APP/ package next to linux/" >&2; exit 1; }
+[ -d "$REPO/$APP" ] && [ -d "$REPO/quantum" ] && [ -f "$REPO/quantum_app.py" ] || {
+    echo "WENGOLD and Quantum Studio source files must be next to linux/" >&2
+    exit 1
+}
 
 VERSION=$(cd "$REPO" && python3 -c "import $APP; print($APP.__version__)")
 PKG="$APP"_"$VERSION"_all
@@ -35,16 +38,24 @@ mkdir -p "$STAGE/DEBIAN" \
 
 # ---- payload -------------------------------------------------------------
 cp -R "$REPO/$APP" "$STAGE/usr/share/$APP/$APP"
+cp -R "$REPO/quantum" "$STAGE/usr/share/$APP/quantum"
+cp "$REPO/quantum_app.py" "$STAGE/usr/share/$APP/quantum_app.py"
 find "$STAGE/usr/share/$APP" -name '__pycache__' -type d -prune -exec rm -rf {} + 2>/dev/null || true
 find "$STAGE/usr/share/$APP" -name '*.pyc' -delete 2>/dev/null || true
+# A local QuEST build must not leak machine-specific binaries into an arch:all package.
+find "$STAGE/usr/share/$APP/quantum" -type f \( -name '*.so' -o -name '*.dylib' -o -name '*.pyd' \) -delete
 
 cat > "$STAGE/usr/bin/$APP" <<'LAUNCHER'
 #!/bin/sh
 # WENGOLD — installed by the wengold Debian package
 export PYTHONPATH="/usr/share/wengold${PYTHONPATH:+:$PYTHONPATH}"
-exec python3 -m wengold.cli "$@"
+case "${0##*/}" in
+    wengold-quantum) exec python3 -m quantum_app "$@" ;;
+    *) exec python3 -m wengold.cli "$@" ;;
+esac
 LAUNCHER
 chmod 0755 "$STAGE/usr/bin/$APP"
+ln -s "$APP" "$STAGE/usr/bin/$APP-quantum"
 
 cp "$HERE/wengold.svg" "$STAGE/usr/share/icons/hicolor/scalable/apps/$APP.svg"
 

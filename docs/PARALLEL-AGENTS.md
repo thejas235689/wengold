@@ -17,3 +17,9 @@ long-lived runtime is implemented and verified on target hardware.
 Parallel agent outputs remain advisory. They do not modify RTL, run EDA,
 establish formal proof, credit coverage or grant signoff. The existing
 WENGOLD graph, validity kernel and evidence ledger remain authoritative.
+
+The full dependency graph is validated before any callback is invoked. A cycle in
+a disconnected component blocks the entire invalid plan, including unrelated tasks.
+Dependency maps and result-status fields are read-only; callback output payloads
+and the caller-supplied context remain caller-owned and must not be mutated
+concurrently. The runner bounds concurrency, not callback duration.

@@ -1,9 +1,11 @@
 """Bounded dependency-aware parallel execution for WENGOLD agents."""
 from __future__ import annotations
 
+from collections import deque
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from time import monotonic
+from types import MappingProxyType
 from typing import Any, Callable, Mapping
 
 __all__ = ["AgentTask", "AgentResult", "ParallelAgentRunner"]
@@ -17,8 +19,15 @@ class AgentTask:
     depends_on: tuple[str, ...] = ()
     priority: int = 0
 
+    def __post_init__(self) -> None:
+        if (not isinstance(self.depends_on, (tuple, list)) or
+                not all(isinstance(dep, str) and dep for dep in self.depends_on)):
+            raise ValueError("depends_on must contain non-empty task IDs")
+        # The preflight and worker dispatch must see the same dependency graph.
+        object.__setattr__(self, "depends_on", tuple(self.depends_on))
 
-@dataclass
+
+@dataclass(frozen=True)
 class AgentResult:
     task_id: str
     role: str
@@ -48,13 +57,16 @@ class ParallelAgentRunner:
     max_workers: int = 8
 
     def __post_init__(self) -> None:
-        if self.max_workers < 1:
-            raise ValueError("max_workers must be at least 1")
+        if type(self.max_workers) is not int or self.max_workers < 1:
+            raise ValueError("max_workers must be a positive integer")
 
     def run(self, tasks: list[AgentTask], context: Any = None) -> list[AgentResult]:
+        # Validate the complete plan before starting any worker, even an
+        # independent task in a graph with a disconnected dependency cycle.
+        tasks = tuple(tasks)
         by_id: dict[str, AgentTask] = {}
         for task in tasks:
-            if not task.task_id or task.task_id in by_id:
+            if not isinstance(task.task_id, str) or not task.task_id or task.task_id in by_id:
                 raise ValueError(f"empty or duplicate task_id: {task.task_id!r}")
             by_id[task.task_id] = task
         for task in tasks:
@@ -63,6 +75,28 @@ class ParallelAgentRunner:
                 raise ValueError(f"{task.task_id} has unknown dependencies: {sorted(unknown)}")
             if task.task_id in task.depends_on:
                 raise ValueError(f"{task.task_id} cannot depend on itself")
+            if len(set(task.depends_on)) != len(task.depends_on):
+                raise ValueError(f"{task.task_id} has duplicate dependencies")
+
+        # Kahn's algorithm: a successful preflight removes every vertex.
+        # No callable is invoked until this validation has finished.
+        degree = {task.task_id: len(task.depends_on) for task in tasks}
+        dependants: dict[str, list[str]] = {task_id: [] for task_id in by_id}
+        for task in tasks:
+            for dep in task.depends_on:
+                dependants[dep].append(task.task_id)
+        ready = deque(task_id for task_id in by_id if degree[task_id] == 0)
+        visited = 0
+        while ready:
+            task_id = ready.popleft()
+            visited += 1
+            for dependant in dependants[task_id]:
+                degree[dependant] -= 1
+                if degree[dependant] == 0:
+                    ready.append(dependant)
+        if visited != len(by_id):
+            blocked = [task_id for task_id in by_id if degree[task_id] > 0]
+            raise ValueError(f"dependency cycle among tasks: {blocked}")
 
         order = {task.task_id: i for i, task in enumerate(tasks)}
         results: dict[str, AgentResult] = {}
@@ -72,7 +106,7 @@ class ParallelAgentRunner:
         def invoke(task: AgentTask, dependencies: dict[str, AgentResult]) -> AgentResult:
             started = monotonic()
             try:
-                output = self.run_agent(task, dependencies, context)
+                output = self.run_agent(task, MappingProxyType(dependencies), context)
                 return AgentResult(task.task_id, task.role, "completed",
                                    output=output, started_at=started,
                                    finished_at=monotonic())
