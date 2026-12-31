@@ -32,6 +32,17 @@ class QuESTBackend(Backend):
                 "QuEST bridge is not built. Install QuEST v4 and pybind11, then "
                 "build quantum/native with CMake. See quantum/native/README.md."
             ) from _IMPORT_ERROR
+        # Identify the actual compiled bridge, not merely the backend name.
+        from hashlib import sha256
+        from pathlib import Path
+        bridge_file = getattr(_quest_bridge, "__file__", None)
+        self.cache_identity = None
+        if bridge_file:
+            try:
+                digest = sha256(Path(bridge_file).read_bytes()).hexdigest()
+                self.cache_identity = ("quest-cpu-statevector-v2", digest)
+            except OSError:
+                pass  # unavailable identity: debugger bypasses cache
 
     def capabilities(self):
         return {

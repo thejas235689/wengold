@@ -9,6 +9,7 @@ def build_state_visualizer(QtWidgets):
     from matplotlib.figure import Figure
 
     from quantum.visualization.state import bloch_vectors, qsphere_points
+    from quantum.ui.amplitudes import build_amplitude_table, populate_amplitude_table
 
     class StateVisualizer(QtWidgets.QWidget):
         def __init__(self, parent=None):
@@ -27,9 +28,7 @@ def build_state_visualizer(QtWidgets):
             tabs.addTab(self._bloch_canvas, "Bloch spheres")
             tabs.addTab(self._qsphere_canvas, "Q-sphere")
             tabs.addTab(self._measurement_canvas, "Measurements / probabilities")
-            self._amplitudes = QtWidgets.QTableWidget(0, 4)
-            self._amplitudes.setHorizontalHeaderLabels(["Basis", "Real", "Imaginary", "Probability"])
-            self._amplitudes.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
+            self._amplitudes = build_amplitude_table(QtWidgets)
             tabs.addTab(self._amplitudes, "Amplitudes")
             tabs.addTab(self._density_canvas, "Density matrix")
             self.tabs = tabs
@@ -104,17 +103,7 @@ def build_state_visualizer(QtWidgets):
             self._measurements.clear()
             self._measurements.add_subplot(111).set_title("No measurement counts for this statevector")
             self._measurement_canvas.draw_idle()
-            limit = 64
-            magnitudes = ((i, float(x), float(y), float(x) ** 2 + float(y) ** 2)
-                          for i, (x, y) in enumerate(statevector))
-            largest = nlargest(limit, magnitudes, key=lambda row: row[3])
-            largest = [row for row in largest if row[3] > 0]
-            width = (len(statevector) - 1).bit_length()
-            self._amplitudes.setRowCount(len(largest))
-            for row, (index, real, imag, probability) in enumerate(largest):
-                for col, value in enumerate((format(index, f"0{width}b"),
-                                            f"{real:.7g}", f"{imag:.7g}", f"{probability:.7g}")):
-                    self._amplitudes.setItem(row, col, QtWidgets.QTableWidgetItem(value))
+            norm, rows_shown = populate_amplitude_table(QtWidgets, self._amplitudes, statevector)
             self.tabs.setCurrentIndex(0)
             vectors = bloch_vectors(statevector)
             points = qsphere_points(statevector)
@@ -146,9 +135,12 @@ def build_state_visualizer(QtWidgets):
             qax.set_title("Q-sphere: Hamming-weight latitude / relative phase longitude")
             self._qsphere_canvas.draw()
             self._summary.setText(
-                f"{len(vectors)} qubits · {len(points)} displayed basis states · "
+                f"{len(vectors)} qubits · ||ψ|| = {norm:.8g} · {rows_shown} amplitude rows (up to 64) · {len(points)} Q-sphere points · "
                 "Q-sphere displays at most 2,048 highest-probability states; phase is relative to the largest amplitude."
             )
+
+        def show_amplitudes(self):
+            self.tabs.setCurrentWidget(self._amplitudes)
 
         def _set_histogram(self, outcomes, *, exact):
             self._clear_density()

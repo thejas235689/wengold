@@ -40,6 +40,8 @@ def build_editor(QtWidgets):
     from PyQt6 import QtCore, QtGui
     from quantum.service.trajectory import MAX_SEED, MAX_SHOT, ShotTrajectory
     from quantum.service.job_worker import make_request
+    from quantum.service.debugger import ProviderShotTrace, compare_statevectors
+    from quantum.ui.amplitudes import build_amplitude_table, populate_amplitude_table
     from quantum.ui.process_job import ProcessJob
 
     gate_arity = {
@@ -349,10 +351,25 @@ def build_editor(QtWidgets):
         state_layout.addWidget(QtWidgets.QLabel(
             "Install the quantum extra to enable Bloch sphere and Q-sphere plots."
         ))
-        state_visualizer.set_statevector = lambda state: None
-        state_visualizer.set_measurements = lambda counts: None
-        state_visualizer.set_probabilities = lambda probabilities: None
-        state_visualizer.set_density_matrix = lambda density: None
+        amplitude_table = build_amplitude_table(QtWidgets)
+        state_layout.addWidget(amplitude_table)
+        norm_label = QtWidgets.QLabel("No pure statevector.")
+        state_layout.addWidget(norm_label)
+
+        def fallback_state(state):
+            norm, rows = populate_amplitude_table(QtWidgets, amplitude_table, state)
+            norm_label.setText(f"||ψ|| = {norm:.8g} · {rows} amplitude rows (up to 64)")
+
+        def fallback_clear(_):
+            amplitude_table.setRowCount(0)
+            norm_label.setText("No pure statevector for this result.")
+
+        state_visualizer.set_statevector = fallback_state
+        state_visualizer.set_measurements = fallback_clear
+        state_visualizer.set_probabilities = fallback_clear
+        state_visualizer.set_density_matrix = fallback_clear
+        state_visualizer.show_amplitudes = lambda: None
+        state_visualizer._amplitudes = amplitude_table
     tabs.addTab(state_visualizer, "State Visualizer")
     content.addWidget(tabs, 1)
     outer.addLayout(content, 1)
@@ -368,16 +385,19 @@ def build_editor(QtWidgets):
     shot_input = QtWidgets.QSpinBox()
     shot_input.setRange(1, MAX_SHOT)
     replay_button = QtWidgets.QPushButton("Replay shot")
+    provider_button = QtWidgets.QPushButton("Capture Aer shot")
+    provider_button.setToolTip("Execute a separate seeded Qiskit Aer shot with actual collapsed quantum state snapshots; final classical bits only.")
     replay_button.setToolTip(
         "Noiseless WENGOLD projective model; not a shot from the selected simulator"
     )
     show_gate_button = QtWidgets.QPushButton("Show highlighted gate")
     show_gate_button.setEnabled(False)
-    replay_controls.addWidget(QtWidgets.QLabel("Ideal replay seed"))
+    replay_controls.addWidget(QtWidgets.QLabel("Replay / capture seed"))
     replay_controls.addWidget(seed_input)
     replay_controls.addWidget(QtWidgets.QLabel("Shot #"))
     replay_controls.addWidget(shot_input)
     replay_controls.addWidget(replay_button)
+    replay_controls.addWidget(provider_button)
     replay_controls.addWidget(show_gate_button)
     replay_controls.addStretch()
     step_controls = QtWidgets.QHBoxLayout()
@@ -394,6 +414,23 @@ def build_editor(QtWidgets):
     debug_layout.addLayout(replay_controls)
     debug_layout.addWidget(debug_summary)
     debug_layout.addLayout(step_controls)
+    comparison_controls = QtWidgets.QHBoxLayout()
+    comparison_baseline = QtWidgets.QSpinBox()
+    comparison_baseline.setObjectName("quantumCompareBaselineStep")
+    comparison_baseline.setRange(0, 0)
+    comparison_baseline.setPrefix("Reference step ")
+    comparison_baseline.setEnabled(False)
+    compare_button = QtWidgets.QPushButton("Compare reference vs current")
+    compare_button.setObjectName("quantumCompareSnapshots")
+    compare_button.setEnabled(False)
+    inspect_button = QtWidgets.QPushButton("Inspect amplitudes")
+    inspect_button.setEnabled(False)
+    comparison_result = QtWidgets.QLabel("Build a pure-state trace to compare snapshots.")
+    comparison_result.setObjectName("quantumComparisonResult")
+    comparison_result.setWordWrap(True)
+    for widget in (comparison_baseline, compare_button, inspect_button, comparison_result):
+        comparison_controls.addWidget(widget)
+    debug_layout.addLayout(comparison_controls)
     outer.addWidget(debug_panel)
     outer.addWidget(status_label)
 
@@ -418,6 +455,10 @@ def build_editor(QtWidgets):
         next_button.setEnabled(False)
         show_gate_button.setEnabled(False)
         debug_summary.setText("Build a trace to inspect the current circuit.")
+        comparison_baseline.setEnabled(False)
+        compare_button.setEnabled(False)
+        inspect_button.setEnabled(False)
+        comparison_result.setText("Build a pure-state trace to compare snapshots.")
 
     def remember():
         undo_stack.append(canvas.capture())
@@ -518,22 +559,31 @@ def build_editor(QtWidgets):
         noise_button.setEnabled(True)
         debug_button.setEnabled(True)
         replay_button.setEnabled(True)
+        provider_button.setEnabled(backend_combo.currentData() == "qiskit")
         seed_input.setEnabled(True)
         shot_input.setEnabled(True)
         open_button.setEnabled(True)
         wires_input.setEnabled(True)
         canvas.setAcceptDrops(True)
+        available = root.debug_trace is not None
+        comparison_baseline.setEnabled(available)
+        compare_button.setEnabled(available)
+        inspect_button.setEnabled(available)
         sync_history()
         worker.deleteLater()
 
     def protect_circuit():
         cancel_button.setEnabled(True)
+        comparison_baseline.setEnabled(False)
+        compare_button.setEnabled(False)
+        inspect_button.setEnabled(False)
         backend_combo.setEnabled(False)
         shots_input.setEnabled(False)
         noise_combo.setEnabled(False)
         noise_input.setEnabled(False)
         noise_button.setEnabled(False)
         replay_button.setEnabled(False)
+        provider_button.setEnabled(False)
         seed_input.setEnabled(False)
         shot_input.setEnabled(False)
         open_button.setEnabled(False)
@@ -555,6 +605,7 @@ def build_editor(QtWidgets):
         if trace is None or not trace.snapshots:
             return
         snapshot = trace.snapshot(int(step))
+        comparison_result.setText("Choose a reference step and compare.")
         canvas.set_debug_operation(snapshot.operation_id)
         state_visualizer.set_statevector(snapshot.statevector)
         if snapshot.step == 0:
@@ -581,6 +632,13 @@ def build_editor(QtWidgets):
                     f"\nq[{event.qubit}]{target} = {event.value} "
                     f"(conditional p={event.probability:.6g})"
                 )
+        elif isinstance(trace, ProviderShotTrace):
+            evidence = (f"\nActual Aer shot capture · selected shot {trace.shot} · "
+                        f"effective seed {trace.effective_seed} · final c[n-1:0] = {trace.classical_bits} "
+                        "(final register, not per-boundary history)")
+        else:
+            evidence = (f"\nExecution: {trace.execution_mode} · "
+                        f"reused cached boundaries: {trace.cache_hits}")
         debug_summary.setText(
             f"Step {snapshot.step}/{trace.num_steps} · {snapshot.gate} · "
             f"operation {operation} · backend {trace.backend} · {duration}\n{delta_text}{evidence}"
@@ -590,6 +648,31 @@ def build_editor(QtWidgets):
         next_button.setEnabled(snapshot.step < trace.num_steps)
         tabs.setCurrentWidget(state_visualizer)
 
+    def compare_debug_steps():
+        trace = root.debug_trace
+        if trace is None or any_worker_running():
+            return
+        try:
+            comparison = compare_statevectors(
+                trace.snapshot(comparison_baseline.value()).statevector,
+                trace.snapshot(step_slider.value()).statevector,
+            )
+        except (TypeError, ValueError) as exc:
+            comparison_result.setText(f"Comparison failed: {exc}")
+            return
+        phase = comparison.global_phase_radians
+        phase_text = "undefined (zero overlap)" if phase is None else f"{phase:.6g} rad"
+        label = "Relative global phase" if comparison.fidelity >= 1 - 1e-10 else "Overlap phase"
+        comparison_result.setText(
+            f"Fidelity {comparison.fidelity:.10f} · {label} {phase_text} · "
+            f"Reference norm {comparison.reference_norm:.6g} · Current norm {comparison.candidate_norm:.6g}"
+        )
+
+    def inspect_debug_amplitudes():
+        if root.debug_trace is not None and not any_worker_running():
+            tabs.setCurrentWidget(state_visualizer)
+            state_visualizer.show_amplitudes()
+
     def on_slider_changed(value):
         show_debug_step(value)
 
@@ -598,7 +681,7 @@ def build_editor(QtWidgets):
             step_slider.setValue(max(0, min(root.debug_trace.num_steps,
                                             step_slider.value() + delta)))
 
-    def launch_debug(*, replay=False):
+    def launch_debug(*, replay=False, provider=False):
         if any_worker_running():
             status_label.setText("Wait for the active simulator task to finish.")
             return
@@ -612,14 +695,15 @@ def build_editor(QtWidgets):
         debug_button.setEnabled(False)
         run_button.setEnabled(False)
         status_label.setText(
-            "Replaying an ideal WENGOLD shot (not the selected simulator)…" if replay
+            "Capturing a separate actual Aer shot…" if provider
+            else "Replaying an ideal WENGOLD shot (not the selected simulator)…" if replay
             else f"Building gate-by-gate trace on {backend_combo.currentText()}…"
         )
         protect_circuit()
         worker = ProcessJob(make_request(
-            "replay" if replay else "debug", circuit, backend_combo.currentData(),
-            shot=shot_input.value() if replay else None,
-            seed=seed_input.value() if replay else 7,
+            "provider" if provider else "replay" if replay else "debug", circuit, backend_combo.currentData(),
+            shot=shot_input.value() if replay or provider else None,
+            seed=seed_input.value() if replay or provider else 7,
         ))
 
         def trace_ready(trace):
@@ -629,9 +713,15 @@ def build_editor(QtWidgets):
             step_slider.setValue(0)
             step_slider.blockSignals(False)
             step_slider.setEnabled(True)
+            comparison_baseline.blockSignals(True)
+            comparison_baseline.setRange(0, trace.num_steps)
+            comparison_baseline.setValue(0)
+            comparison_baseline.blockSignals(False)
             show_debug_step(0)
             status_label.setText(
-                f"Ideal shot replay ready · seed {trace.seed} · shot {trace.shot} · "
+                f"Actual Aer shot capture ready · seed {trace.effective_seed} · shot {trace.shot} · "
+                f"{len(trace.snapshots)} snapshots" if isinstance(trace, ProviderShotTrace)
+                else f"Ideal shot replay ready · seed {trace.seed} · shot {trace.shot} · "
                 f"{len(trace.snapshots)} snapshots" if isinstance(trace, ShotTrajectory)
                 else f"Debug trace ready · {trace.num_steps} gates · {len(trace.snapshots)} snapshots"
             )
@@ -705,10 +795,16 @@ def build_editor(QtWidgets):
         root._workers.append(worker)
         worker.start()
 
+    compare_button.clicked.connect(compare_debug_steps)
+    inspect_button.clicked.connect(inspect_debug_amplitudes)
+    comparison_baseline.valueChanged.connect(lambda _: comparison_result.setText("Choose a reference step and compare."))
     cancel_button.clicked.connect(cancel_active_job)
     run_button.clicked.connect(launch_simulation)
     debug_button.clicked.connect(lambda: launch_debug())
     replay_button.clicked.connect(lambda: launch_debug(replay=True))
+    provider_button.clicked.connect(lambda: launch_debug(provider=True))
+    backend_combo.currentIndexChanged.connect(lambda _: provider_button.setEnabled(
+        not any_worker_running() and backend_combo.currentData() == "qiskit"))
     show_gate_button.clicked.connect(lambda: tabs.setCurrentWidget(canvas))
     previous_button.clicked.connect(lambda: move_step(-1))
     next_button.clicked.connect(lambda: move_step(1))
@@ -734,11 +830,17 @@ def build_editor(QtWidgets):
     root.run_simulation = launch_simulation
     root.run_debug_trace = launch_debug
     root.replay_button = replay_button
+    root.provider_button = provider_button
     root.replay_seed_input = seed_input
     root.replay_shot_input = shot_input
     root.show_replay_gate_button = show_gate_button
     root.debug_slider = step_slider
     root.debug_summary = debug_summary
+    root.comparison_baseline = comparison_baseline
+    root.compare_button = compare_button
+    root.comparison_result = comparison_result
+    root.amplitude_table = state_visualizer._amplitudes
+    root.inspect_amplitudes_button = inspect_button
     root.debug_previous_button = previous_button
     root.debug_next_button = next_button
     return root

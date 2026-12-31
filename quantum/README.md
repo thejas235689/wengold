@@ -46,7 +46,7 @@ QuEST is a native C/C++ dependency and is built separately; see [quantum/native/
 - Explicit single-qubit noise channels in Qiskit Aer and Cirq with bounded exact density ensembles and sampled counts; see [channel definitions and limits](../docs/QUANTUM_DESIGN_STUDIO.md#explicit-local-noise-channels).
 - Bloch-sphere reduced-state vectors, Q-sphere probability/relative-phase points and measurement histograms.
 - Strict OpenQASM 3 supported-subset import/export; unsupported syntax raises a validation error instead of being silently dropped.
-- Initial gate-by-gate debugger service: replays unitary circuit prefixes and captures statevector/probability snapshots at the initial state and after each operation.
+- Gate-by-gate debugger: actual incremental Aer boundaries or exact prefix replay, bounded developer checkpoint cache, amplitude/norm comparison, and separate ideal and provider-shot workflows.
 
 ## Project persistence and OpenQASM 3
 
@@ -70,7 +70,7 @@ for snapshot in trace.snapshots:
     print(snapshot.statevector, snapshot.probabilities)
 ```
 
-In the editor, select **Build debug trace** to compute snapshots in an isolated cancellable local process. Use **Previous**, **Next** or the step slider to navigate; the active gate is outlined on the circuit and its snapshot is loaded into the State Visualizer. The panel reports operation ID, backend, execution time and probability L1 change from the prior step. Starting a new normal simulation clears the previous debug trace.\n\nThe initial implementation is deliberately **unitary-only**. It rejects measurement, reset, barrier and delay because pure-state snapshots do not faithfully represent their execution semantics. It replays each circuit prefix independently, so a trace costs one backend run per boundary; checkpoint caching and incremental simulator state are future optimizations. This is a debug trace engine, not yet a GUI time-travel debugger or a formal equivalence checker.
+In the editor, select **Build debug trace** to compute snapshots in an isolated cancellable local process. Use **Previous**, **Next** or the step slider to navigate; the active gate is outlined on the circuit and its snapshot is loaded into the State Visualizer. The panel reports operation ID, backend, execution time and probability L1 change from the prior step. Starting a new normal simulation clears the previous debug trace.\n\nThe pure-state debug trace remains **unitary-only**. Qiskit Aer now captures the boundaries in one actual SDK execution; Cirq and QuEST use prefix replay. Exact developer API checkpoints use a bounded process-local LRU (not persisted between desktop jobs). For circuits with measurement/reset, **Capture Aer shot** performs a separate seeded provider shot with collapsed quantum snapshots and final classical bits only. **Replay shot** remains the independent ideal reference model. See [the full editor and cache limits](../docs/QUANTUM_DESIGN_STUDIO.md#verified-incremental-and-actual-provider-shot-traces). These are simulator diagnostics, not formal equivalence or hardware validation.
 
 ## Verification boundary
 

@@ -44,7 +44,7 @@ jobs:
       - run: python -m pip install -e '.[native,dev]' 'matplotlib>=3.8' 'qiskit>=1.2' 'qiskit-aer>=0.15'
       - env:
           WENGOLD_REQUIRED_QUANTUM_BACKENDS: qiskit
-        run: QT_QPA_PLATFORM=offscreen python -m pytest -q tests/test_quantum_ir.py tests/test_quantum_editor.py tests/test_quantum_openqasm3.py tests/test_quantum_visualization.py tests/test_quantum_debugger.py tests/test_quantum_trajectory.py tests/test_quantum_noise.py tests/test_quantum_jobs.py tests/test_quantum_backend_check.py
+        run: QT_QPA_PLATFORM=offscreen python -m pytest -q tests/test_quantum_ir.py tests/test_quantum_editor.py tests/test_quantum_openqasm3.py tests/test_quantum_visualization.py tests/test_quantum_debugger.py tests/test_quantum_trajectory.py tests/test_quantum_noise.py tests/test_quantum_jobs.py tests/test_quantum_backend_check.py tests/test_quantum_amplitudes.py tests/test_quantum_checkpoints.py
 
   simulator-adapters:
     runs-on: ubuntu-latest
@@ -60,7 +60,7 @@ jobs:
       - name: Test installed Qiskit and Cirq adapters and differential circuits
         env:
           WENGOLD_REQUIRED_QUANTUM_BACKENDS: qiskit,cirq
-        run: python -m pytest -q tests/test_quantum_ir.py tests/test_quantum_backends.py tests/test_quantum_openqasm3.py tests/test_quantum_visualization.py tests/test_quantum_quest_bridge.py tests/test_quantum_debugger.py tests/test_quantum_differential.py tests/test_quantum_noise.py tests/test_quantum_jobs.py
+        run: python -m pytest -q tests/test_quantum_ir.py tests/test_quantum_backends.py tests/test_quantum_openqasm3.py tests/test_quantum_visualization.py tests/test_quantum_quest_bridge.py tests/test_quantum_debugger.py tests/test_quantum_differential.py tests/test_quantum_noise.py tests/test_quantum_jobs.py tests/test_quantum_checkpoints.py
 
   quest-native-cpu:
     runs-on: ubuntu-latest
@@ -103,7 +103,7 @@ jobs:
         env:
           LD_LIBRARY_PATH: ${{ runner.temp }}/quest-prefix/quest/lib
           WENGOLD_REQUIRED_QUANTUM_BACKENDS: qiskit,cirq,quest
-        run: python -m pytest -vv -s tests/test_quantum_quest_bridge.py tests/test_quantum_differential.py tests/test_quantum_jobs.py
+        run: python -m pytest -vv -s tests/test_quantum_quest_bridge.py tests/test_quantum_differential.py tests/test_quantum_jobs.py tests/test_quantum_checkpoints.py
 
   quantum-installed-packages:
     runs-on: ubuntu-latest
