@@ -40,7 +40,7 @@ def build_editor(QtWidgets):
     from PyQt6 import QtCore, QtGui
     from quantum.service.trajectory import MAX_SEED, MAX_SHOT, ShotTrajectory
     from quantum.service.job_worker import make_request
-    from quantum.service.debugger import compare_statevectors
+    from quantum.service.debugger import ProviderShotTrace, compare_statevectors
     from quantum.ui.amplitudes import build_amplitude_table, populate_amplitude_table
     from quantum.ui.process_job import ProcessJob
 
@@ -385,16 +385,19 @@ def build_editor(QtWidgets):
     shot_input = QtWidgets.QSpinBox()
     shot_input.setRange(1, MAX_SHOT)
     replay_button = QtWidgets.QPushButton("Replay shot")
+    provider_button = QtWidgets.QPushButton("Capture Aer shot")
+    provider_button.setToolTip("Execute a separate seeded Qiskit Aer shot with actual collapsed quantum state snapshots; final classical bits only.")
     replay_button.setToolTip(
         "Noiseless WENGOLD projective model; not a shot from the selected simulator"
     )
     show_gate_button = QtWidgets.QPushButton("Show highlighted gate")
     show_gate_button.setEnabled(False)
-    replay_controls.addWidget(QtWidgets.QLabel("Ideal replay seed"))
+    replay_controls.addWidget(QtWidgets.QLabel("Replay / capture seed"))
     replay_controls.addWidget(seed_input)
     replay_controls.addWidget(QtWidgets.QLabel("Shot #"))
     replay_controls.addWidget(shot_input)
     replay_controls.addWidget(replay_button)
+    replay_controls.addWidget(provider_button)
     replay_controls.addWidget(show_gate_button)
     replay_controls.addStretch()
     step_controls = QtWidgets.QHBoxLayout()
@@ -556,6 +559,7 @@ def build_editor(QtWidgets):
         noise_button.setEnabled(True)
         debug_button.setEnabled(True)
         replay_button.setEnabled(True)
+        provider_button.setEnabled(backend_combo.currentData() == "qiskit")
         seed_input.setEnabled(True)
         shot_input.setEnabled(True)
         open_button.setEnabled(True)
@@ -579,6 +583,7 @@ def build_editor(QtWidgets):
         noise_input.setEnabled(False)
         noise_button.setEnabled(False)
         replay_button.setEnabled(False)
+        provider_button.setEnabled(False)
         seed_input.setEnabled(False)
         shot_input.setEnabled(False)
         open_button.setEnabled(False)
@@ -627,6 +632,13 @@ def build_editor(QtWidgets):
                     f"\nq[{event.qubit}]{target} = {event.value} "
                     f"(conditional p={event.probability:.6g})"
                 )
+        elif isinstance(trace, ProviderShotTrace):
+            evidence = (f"\nActual Aer shot capture · selected shot {trace.shot} · "
+                        f"effective seed {trace.effective_seed} · final c[n-1:0] = {trace.classical_bits} "
+                        "(final register, not per-boundary history)")
+        else:
+            evidence = (f"\nExecution: {trace.execution_mode} · "
+                        f"reused cached boundaries: {trace.cache_hits}")
         debug_summary.setText(
             f"Step {snapshot.step}/{trace.num_steps} · {snapshot.gate} · "
             f"operation {operation} · backend {trace.backend} · {duration}\n{delta_text}{evidence}"
@@ -669,7 +681,7 @@ def build_editor(QtWidgets):
             step_slider.setValue(max(0, min(root.debug_trace.num_steps,
                                             step_slider.value() + delta)))
 
-    def launch_debug(*, replay=False):
+    def launch_debug(*, replay=False, provider=False):
         if any_worker_running():
             status_label.setText("Wait for the active simulator task to finish.")
             return
@@ -683,14 +695,15 @@ def build_editor(QtWidgets):
         debug_button.setEnabled(False)
         run_button.setEnabled(False)
         status_label.setText(
-            "Replaying an ideal WENGOLD shot (not the selected simulator)…" if replay
+            "Capturing a separate actual Aer shot…" if provider
+            else "Replaying an ideal WENGOLD shot (not the selected simulator)…" if replay
             else f"Building gate-by-gate trace on {backend_combo.currentText()}…"
         )
         protect_circuit()
         worker = ProcessJob(make_request(
-            "replay" if replay else "debug", circuit, backend_combo.currentData(),
-            shot=shot_input.value() if replay else None,
-            seed=seed_input.value() if replay else 7,
+            "provider" if provider else "replay" if replay else "debug", circuit, backend_combo.currentData(),
+            shot=shot_input.value() if replay or provider else None,
+            seed=seed_input.value() if replay or provider else 7,
         ))
 
         def trace_ready(trace):
@@ -706,7 +719,9 @@ def build_editor(QtWidgets):
             comparison_baseline.blockSignals(False)
             show_debug_step(0)
             status_label.setText(
-                f"Ideal shot replay ready · seed {trace.seed} · shot {trace.shot} · "
+                f"Actual Aer shot capture ready · seed {trace.effective_seed} · shot {trace.shot} · "
+                f"{len(trace.snapshots)} snapshots" if isinstance(trace, ProviderShotTrace)
+                else f"Ideal shot replay ready · seed {trace.seed} · shot {trace.shot} · "
                 f"{len(trace.snapshots)} snapshots" if isinstance(trace, ShotTrajectory)
                 else f"Debug trace ready · {trace.num_steps} gates · {len(trace.snapshots)} snapshots"
             )
@@ -787,6 +802,9 @@ def build_editor(QtWidgets):
     run_button.clicked.connect(launch_simulation)
     debug_button.clicked.connect(lambda: launch_debug())
     replay_button.clicked.connect(lambda: launch_debug(replay=True))
+    provider_button.clicked.connect(lambda: launch_debug(provider=True))
+    backend_combo.currentIndexChanged.connect(lambda _: provider_button.setEnabled(
+        not any_worker_running() and backend_combo.currentData() == "qiskit"))
     show_gate_button.clicked.connect(lambda: tabs.setCurrentWidget(canvas))
     previous_button.clicked.connect(lambda: move_step(-1))
     next_button.clicked.connect(lambda: move_step(1))
@@ -812,6 +830,7 @@ def build_editor(QtWidgets):
     root.run_simulation = launch_simulation
     root.run_debug_trace = launch_debug
     root.replay_button = replay_button
+    root.provider_button = provider_button
     root.replay_seed_input = seed_input
     root.replay_shot_input = shot_input
     root.show_replay_gate_button = show_gate_button

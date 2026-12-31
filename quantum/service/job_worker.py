@@ -17,7 +17,7 @@ from quantum.core.circuit_ir import Circuit
 PROTOCOL_VERSION = 1
 MAX_REQUEST_BYTES = 2 * 1024 * 1024
 MAX_RESPONSE_BYTES = 128 * 1024 * 1024
-KINDS = {"simulation", "debug", "replay"}
+KINDS = {"simulation", "debug", "replay", "provider"}
 
 
 class QuantumJobError(RuntimeError):
@@ -82,6 +82,9 @@ def execute_request(request: dict):
         return build_shot_trajectory(circuit, seed=request["seed"], shot=request["shot"])
     from quantum.backends import create_backend
     backend = create_backend(request["backend"])
+    if kind == "provider":
+        from quantum.service.debugger import build_provider_shot
+        return build_provider_shot(circuit, backend, seed=request["seed"], shot=request["shot"])
     if kind == "debug":
         from quantum.service.debugger import build_debug_trace
         return build_debug_trace(circuit, backend, seed=request["seed"])
@@ -116,7 +119,7 @@ def read_response(path: Path, kind: str):
             record["measurements"] = tuple(Measurement(**event) for event in record["measurements"])
             record["probabilities"] = MappingProxyType(record["probabilities"])
             snapshots.append(ShotSnapshot(**record))
-        elif kind == "debug":
+        elif kind in {"debug", "provider"}:
             from quantum.service.debugger import DebugSnapshot
             snapshots.append(DebugSnapshot(**record))
         else:
@@ -125,6 +128,9 @@ def read_response(path: Path, kind: str):
     if kind == "replay":
         from quantum.service.trajectory import ShotTrajectory
         return ShotTrajectory(**result)
+    if kind == "provider":
+        from quantum.service.debugger import ProviderShotTrace
+        return ProviderShotTrace(**result)
     from quantum.service.debugger import QuantumDebugTrace
     return QuantumDebugTrace(**result)
 

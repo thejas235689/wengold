@@ -162,3 +162,38 @@ Developer APIs: `quantum.service.debugger.amplitude_rows(vector, threshold=0,
 limit=None)`, `inspect_amplitudes` (returns rows and input norm), and
 `compare_statevectors(reference, candidate)`. The latter is a pure-state
 diagnostic, not circuit-equivalence proof or cross-hardware/noise validation.
+
+## Verified incremental and actual provider shot traces
+
+The Qiskit Aer unitary debugger now captures labelled statevectors after every
+gate (and the initial boundary) in **one real simulator execution**, using
+canonical wire order and no layout optimization. Cirq and QuEST retain exact
+prefix replay. The debugger validates dimensions, norm and the corresponding
+basis probabilities at each boundary. It refuses nonunitary circuits for this
+pure-state trace. The trace panel reports its execution mode and the number of
+reused cached boundaries.
+
+Developer APIs support a thread-safe, 512-entry checkpoint LRU, additionally
+limited to 64 MiB estimated numerical payload. The key covers adapter semantic
+and package/build identity, seed, circuit dimensions/id/metadata and ordered
+operation IDs/parameters. Unknown adapter identity, opaque metadata or an
+unspecified seed bypass cache. `build_debug_trace(..., use_cache=False)` also
+bypasses cache. `debug_checkpoint_cache_info()` and
+`clear_debug_checkpoint_cache()` expose/reset counters. Fully cached
+incremental traces use zero simulator executions; a partial incremental cache
+miss runs one complete incremental circuit (not arbitrary SDK state restart).
+The desktop's isolated cancellable processes keep **process-local** caches;
+they do not reuse checkpoints between separate GUI jobs.
+
+For uncalibrated measured circuits, choose Qiskit and click **Capture Aer shot**
+to execute a separate actual seeded simulator shot with collapsed quantum
+snapshots. The selected one-based shot uses effective seed `seed + shot - 1`
+and does not execute earlier shots. Quantum snapshots cross-probe operation IDs;
+only the **final classical register** is shown, not guessed per-step history.
+This is distinct from **Replay shot**, WENGOLD's independent ideal reference
+model. Both run through the same cancellable local job protocol. Qiskit supports
+unitary gates, measurement, reset and barrier in provider-shot traces; noise
+channels and DELAY are rejected. Cirq and QuEST provider-shot tracing are not
+implemented. `build_measurement_trajectories` provides bounded batches of at
+most 128 independently seeded shots with an aggregate snapshot/work budget.
+No hardware or noisy trajectory claims.

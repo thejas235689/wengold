@@ -18,6 +18,7 @@ class CirqBackend(Backend):
         except ImportError as exc:
             raise BackendUnavailable("Install optional simulator dependencies: pip install 'wengold[quantum]'") from exc
         self.cirq = cirq
+        self.cache_identity = ("cirq-statevector-v2", cirq.__version__, "complex128")
 
     def capabilities(self):
         return {
