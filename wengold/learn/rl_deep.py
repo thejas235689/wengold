@@ -167,6 +167,13 @@ class DQN:
 # ---------------------------------------------------------------------------
 # PPO
 # ---------------------------------------------------------------------------
+def _log_probs(logits: Tensor):
+    """Stable log-softmax over candidate rows, including very unlikely picks."""
+    import numpy as np
+    shifted = logits.data - logits.data.max(axis=0, keepdims=True)
+    return shifted - np.log(np.exp(shifted).sum(axis=0, keepdims=True))
+
+
 def policy_loss_ppo(logits: Tensor, actions: list[int],
                     old_logp: list[float], advantages: list[float],
                     clip: float = 0.2) -> Tensor:
@@ -180,11 +187,8 @@ def policy_loss_ppo(logits: Tensor, actions: list[int],
     """
     import numpy as np
 
-    x = logits.data
     # normalise across the candidates (rows), not across the single column
-    x = x - x.max(axis=0, keepdims=True)
-    logsumexp = np.log(np.exp(x).sum(axis=0, keepdims=True))
-    logp = x - logsumexp                       # (N, 1)
+    logp = _log_probs(logits)                  # (N, 1)
     probs = np.exp(logp)
 
     idx = np.asarray(actions, dtype=int)
@@ -206,12 +210,13 @@ def policy_loss_ppo(logits: Tensor, actions: list[int],
         # d/d(logp_new): only the branch that won the min contributes
         use_unclipped = unclipped <= clipped
         coef = np.where(use_unclipped, adv * ratio, 0.0) / max(len(idx), 1)
-        grad = np.zeros_like(logp)
-        # softmax Jacobian: d logp_i / d z_j = δij - p_j
+        # dL/d(logp_i) = -coef. A batch can select the same row more than
+        # once; use scatter-add instead of overwriting repeated indices.
         g_full = np.zeros_like(logp)
-        g_full[idx, 0] = -coef                # d loss / d logp_new  (sign flipped)
-        grad = probs * g_full.sum() - g_full
-        logits.grad += grad
+        np.add.at(g_full[:, 0], idx, -coef)
+        # softmax Jacobian: d logp_i / d z_j = δij - p_j.
+        # vjp = g - p sum(g), not its negative. Honor the upstream adjoint.
+        logits.grad += node.grad.item() * (g_full - probs * g_full.sum())
 
     node._backward = _backward
     return node
@@ -266,6 +271,8 @@ class PPO:
         vectors — two candidates can share a feature vector, and matching on
         values silently trains on the wrong action.
         """
+        import numpy as np
+
         env.reset()
         decisions = []          # per step: {cands, feats, probs, pick, row}
         rewards = []
@@ -274,17 +281,24 @@ class PPO:
             if not cands:
                 break
             feats = [env.features(a) for a in cands]
-            probs = self._probs(feats)
-            r, acc, row = self.rng.random(), 0.0, len(cands) - 1
+            # Record the actual log probability from the behavior policy,
+            # not its probability. This makes ratio=1 before the first
+            # update and avoids clamping small but valid probabilities.
+            log_probs = _log_probs(self._logits(feats))[:, 0]
+            probs = [float(p) for p in np.exp(log_probs)]
+            r, acc = self.rng.random(), 0.0
+            # If rounding leaves a tiny residual mass, choose the last row
+            # with positive mass, not an impossible (underflowed) action.
+            row = max(i for i, p in enumerate(probs) if p > 0)
             for i, p in enumerate(probs):
                 acc += p
-                if r <= acc:
+                if r < acc:
                     row = i
                     break
             pick = cands[row]
             decisions.append({"cands": cands, "feats": feats, "probs": probs,
                               "pick": pick, "row": row,
-                              "logp": max(probs[row], 1e-9)})
+                              "logp": float(log_probs[row])})
             _, reward, done = env.step(pick)
             rewards.append(reward)
             if done:

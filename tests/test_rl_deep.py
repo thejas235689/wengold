@@ -5,7 +5,10 @@ heuristic is strong and the honest report says so. It is that they *learn*, that
 the policy is not degenerate from initialisation, and that PPO's clip is real
 rather than an approximation that quietly drops it.
 """
+import math
 import random
+
+import numpy as np
 
 import pytest
 
@@ -49,10 +52,81 @@ def test_ppo_loss_clips_and_does_not_reward_moving_far():
 
     # one decision, two candidates, the chosen one is row 0
     logits = Tensor([[0.0], [0.0]], requires_grad=True)
-    loss = policy_loss_ppo(logits, [0], [0.5], [1.0], clip=0.2)
+    loss = policy_loss_ppo(logits, [0], [math.log(0.5)], [1.0], clip=0.2)
     backward(loss)
     assert logits.grad is not None
     assert abs(float(logits.grad.sum())) < 1e-9, "gradient must be balanced"
+
+
+def test_rollout_stores_log_probability_for_unchanged_policy():
+    agent = PPO(seed=0)
+    decisions = agent.rollout(OrderingEnv(make(42)))['decisions']
+    assert len(decisions) >= 1
+    for d in decisions:
+        assert d['logp'] == pytest.approx(math.log(d['probs'][d['row']]), abs=1e-12)
+        # Before any update the importance ratio must be exactly one.
+        logits = agent._logits(d['feats'])
+        loss = policy_loss_ppo(logits, [d['row']], [d['logp']], [1.0])
+        assert loss.data.item() == pytest.approx(-1.0, abs=1e-12)
+
+
+@pytest.mark.parametrize('advantage', [1.0, -1.0])
+def test_ppo_descent_moves_probability_in_correct_direction(advantage):
+    from wengold.learn.autograd import Tensor, backward
+    logits = Tensor([[0.0], [0.0]], requires_grad=True)
+    loss = policy_loss_ppo(logits, [0], [math.log(0.5)], [advantage])
+    backward(loss)
+    np.testing.assert_allclose(logits.grad[:, 0], [-0.5 * advantage, 0.5 * advantage], atol=1e-12)
+    after = logits.data - 0.1 * logits.grad
+    prob = np.exp(after[0, 0]) / np.exp(after).sum()
+    assert (prob > 0.5) == (advantage > 0)
+
+
+@pytest.mark.parametrize('old_prob,advantage,clipped', [
+    (0.25, 1.0, True),   # positive advantage, ratio > 1+clip
+    (0.8, -1.0, True),   # negative advantage, ratio < 1-clip
+    (0.8, 1.0, False),   # positive advantage still penalizes an undershoot
+    (0.25, -1.0, False), # negative advantage still penalizes an overshoot
+])
+def test_ppo_clipping_is_one_sided(old_prob, advantage, clipped):
+    from wengold.learn.autograd import Tensor, backward
+    logits = Tensor([[0.0], [0.0]], requires_grad=True)
+    loss = policy_loss_ppo(logits, [0], [math.log(old_prob)], [advantage])
+    backward(loss)
+    ratio = 0.5 / old_prob
+    expected = -min(ratio * advantage, np.clip(ratio, 0.8, 1.2) * advantage)
+    assert loss.data.item() == pytest.approx(expected)
+    want = np.zeros(2) if clipped else np.array([-0.5, 0.5]) * ratio * advantage
+    np.testing.assert_allclose(logits.grad[:, 0], want, atol=1e-12)
+
+
+def test_ppo_repeated_actions_and_upstream_gradient_match_finite_difference():
+    from wengold.learn.autograd import Tensor, backward, scale
+    # Nonuniform logits, repeated rows, mixed signs, active/inactive clipping,
+    # and a non-unit upstream adjoint. Independent scalar objective below.
+    x = np.array([0.1, 0.2, 0.3])
+    actions = [1, 1, 0, 2, 1]
+    old_p = [0.35, 0.37, 0.12, 0.51, 0.2]
+    adv = [0.5, -0.2, 0.9, -0.7, -0.8]
+    old_logp = [math.log(p) for p in old_p]
+    def oracle(v):
+        probs = [math.exp(float(z)) for z in v]
+        total = sum(probs)
+        terms = []
+        for idx, prob, a in zip(actions, old_p, adv):
+            r = probs[idx] / total / prob
+            terms.append(min(r * a, max(0.8, min(1.2, r)) * a))
+        return -2.3 * sum(terms) / len(terms)
+    logits = Tensor(x.reshape(-1, 1), requires_grad=True)
+    loss = scale(policy_loss_ppo(logits, actions, old_logp, adv), 2.3)
+    backward(loss)
+    assert loss.data.item() == pytest.approx(oracle(x))
+    h = 1e-6
+    want = []
+    for i in range(len(x)):
+        step = np.zeros_like(x); step[i] = h
+        want.append((oracle(x + step) - oracle(x - step)) / (2 * h))
+    np.testing.assert_allclose(logits.grad[:, 0], want, rtol=1e-6, atol=1e-8)
 
 
 def test_ppo_loss_accepts_the_right_shape():
