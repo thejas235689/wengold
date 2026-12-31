@@ -84,3 +84,40 @@ def test_run_manifest_rejects_invalid_timeout_and_duplicate_input():
     with pytest.raises(ValueError, match="duplicate"):
         RunManifest(tool="yosys", argv=(),
                     source_digests=(("top.sv", "a"), ("top.sv", "b")))
+
+
+def test_run_manifest_digest_and_snapshot_are_immutable():
+    argv = ["--lint-only", "top.sv"]
+    source = [["top.sv", "sha256:original"]]
+    metadata = {"purpose": "lint"}
+    manifest = RunManifest(tool="verilator", argv=argv, source_digests=source,
+                           metadata=metadata, timeout_seconds=30.0)
+    before = manifest.digest
+    snapshot = manifest.as_dict()
+    argv[0] = "--binary"
+    source[0][1] = "sha256:mutated"
+    metadata["purpose"] = "different"
+    assert manifest.digest == before
+    assert manifest.as_dict() == snapshot
+    with pytest.raises(TypeError):
+        manifest.metadata["purpose"] = "forged"
+    snapshot["source_digests"]["top.sv"] = "sha256:other"
+    snapshot["argv"][0] = "--binary"
+    snapshot["metadata"]["purpose"] = "forged"
+    assert manifest.digest == before
+    assert manifest.as_dict()["source_digests"] == {"top.sv": "sha256:original"}
+
+
+@pytest.mark.parametrize("timeout", [float("nan"), float("inf"), float("-inf"), True, 0, -2])
+def test_run_manifest_rejects_nonfinite_or_invalid_timeout(timeout):
+    with pytest.raises(ValueError, match="finite and positive"):
+        RunManifest(tool="yosys", argv=(), timeout_seconds=timeout)
+
+
+def test_run_manifest_rejects_nonstring_nested_values():
+    with pytest.raises(ValueError, match="metadata keys and values"):
+        RunManifest(tool="yosys", argv=(), metadata={"nested": ["mutable"]})
+    with pytest.raises(ValueError, match="argv must contain strings"):
+        RunManifest(tool="yosys", argv="not an argument sequence")
+    with pytest.raises(ValueError, match="path and digest"):
+        RunManifest(tool="yosys", argv=(), source_digests=(("top.sv", ["mutable"]),))
