@@ -116,3 +116,27 @@ matrix elements, and trace distance against an independent expected density.
 Provider tests use analytic Bloch-vector transformations, asymmetric
 spectator qubits, entangled relaxation, and independent sampled-distribution
 checks.
+
+
+## Cancel a local simulator or replay job
+
+Click **Cancel quantum job** while a simulation, provider debug trace, or
+ideal shot replay is active. Quantum Studio executes these jobs in a dedicated
+local Python process, not an interruptible Python/Qt thread. Cancelling
+terminates that process (including its native in-process simulation threads);
+the workspace remains locked until the process has actually exited. The
+cancelled result is discarded even if the child already wrote a response but
+the UI has not yet accepted it. No partial trace is published and no new
+simulation result replaces the previous visualization on cancellation. The
+status explicitly reports cancellation; a new job can then be started.
+
+The close and project-switch guards remain active during process shutdown.
+The process exchanges bounded, versioned JSON in a private temporary
+directory (2 MiB request, 128 MiB response); response files are atomically
+published and cleaned when the child is reaped. Crash, malformed/oversized
+response, failed launch and backend errors are failures, never success or
+cancellation. Rendering or decoding an already accepted result is not a
+cancellable job. This feature applies only to the local Qiskit Aer, Cirq and
+QuEST CPU adapters and ideal replay; it is not a remote provider/hardware
+cancellation protocol and does not promise termination of future independently
+spawned backend processes.

@@ -39,6 +39,8 @@ def _read_project(path):
 def build_editor(QtWidgets):
     from PyQt6 import QtCore, QtGui
     from quantum.service.trajectory import MAX_SEED, MAX_SHOT, ShotTrajectory
+    from quantum.service.job_worker import make_request
+    from quantum.ui.process_job import ProcessJob
 
     gate_arity = {
         "H": 1, "X": 1, "Y": 1, "Z": 1, "S": 1, "SDG": 1, "T": 1, "TDG": 1,
@@ -259,49 +261,6 @@ def build_editor(QtWidgets):
                     )
                     highlight.setZValue(5)
 
-    class SimulationWorker(QtCore.QThread):
-        result_ready = QtCore.pyqtSignal(object)
-        failed = QtCore.pyqtSignal(str)
-
-        def __init__(self, backend_name, circuit, shots, seed):
-            super().__init__()
-            self.backend_name, self.circuit = backend_name, circuit
-            self.shots, self.seed = shots, seed
-
-        def run(self):
-            try:
-                from quantum.backends.registry import create_backend
-                backend = create_backend(self.backend_name)
-                self.result_ready.emit(backend.run(
-                    self.circuit, shots=self.shots, seed=self.seed
-                ))
-            except Exception as exc:
-                self.failed.emit(str(exc))
-
-    class DebugWorker(QtCore.QThread):
-        trace_ready = QtCore.pyqtSignal(object)
-        failed = QtCore.pyqtSignal(str)
-
-        def __init__(self, backend_name, circuit, *, shot=None, seed=7):
-            super().__init__()
-            self.backend_name, self.circuit = backend_name, circuit
-            self.shot, self.seed = shot, seed
-
-        def run(self):
-            try:
-                if self.shot is not None:
-                    from quantum.service.trajectory import build_shot_trajectory
-                    self.trace_ready.emit(build_shot_trajectory(
-                        self.circuit, seed=self.seed, shot=self.shot
-                    ))
-                    return
-                from quantum.backends.registry import create_backend
-                from quantum.service.debugger import build_debug_trace
-                backend = create_backend(self.backend_name)
-                self.trace_ready.emit(build_debug_trace(self.circuit, backend))
-            except Exception as exc:
-                self.failed.emit(str(exc))
-
     root = QtWidgets.QWidget()
     outer = QtWidgets.QVBoxLayout(root)
     controls = QtWidgets.QHBoxLayout()
@@ -313,6 +272,9 @@ def build_editor(QtWidgets):
     shots_input.setValue(1024)
     run_button = QtWidgets.QPushButton("Run simulation")
     debug_button = QtWidgets.QPushButton("Build debug trace")
+    cancel_button = QtWidgets.QPushButton("Cancel quantum job")
+    cancel_button.setEnabled(False)
+    cancel_button.setToolTip("Stop the isolated local simulator or replay process.")
     status_label = QtWidgets.QLabel("Ready — drag gates onto the circuit wires.")
     controls.addWidget(QtWidgets.QLabel("Backend"))
     controls.addWidget(backend_combo)
@@ -320,6 +282,7 @@ def build_editor(QtWidgets):
     controls.addWidget(shots_input)
     controls.addWidget(run_button)
     controls.addWidget(debug_button)
+    controls.addWidget(cancel_button)
     outer.addLayout(controls)
     file_controls = QtWidgets.QHBoxLayout()
     open_button = QtWidgets.QPushButton("Open circuit…")
@@ -543,7 +506,12 @@ def build_editor(QtWidgets):
     export_button.clicked.connect(lambda: choose_file(save=True, qasm=True))
 
     def finish_job(worker):
+        if worker not in root._workers:
+            return
         root._workers.remove(worker)
+        cancel_button.setEnabled(False)
+        backend_combo.setEnabled(True)
+        shots_input.setEnabled(True)
         run_button.setEnabled(True)
         noise_combo.setEnabled(True)
         noise_input.setEnabled(True)
@@ -559,6 +527,9 @@ def build_editor(QtWidgets):
         worker.deleteLater()
 
     def protect_circuit():
+        cancel_button.setEnabled(True)
+        backend_combo.setEnabled(False)
+        shots_input.setEnabled(False)
         noise_combo.setEnabled(False)
         noise_input.setEnabled(False)
         noise_button.setEnabled(False)
@@ -570,6 +541,14 @@ def build_editor(QtWidgets):
         canvas.setAcceptDrops(False)
         undo_button.setEnabled(False)
         redo_button.setEnabled(False)
+
+    def cancel_active_job():
+        if (not root._workers or not cancel_button.isEnabled()
+                or not root._workers[0].can_cancel()):
+            return
+        cancel_button.setEnabled(False)
+        status_label.setText("Cancelling local quantum job…")
+        root._workers[0].cancel()
 
     def show_debug_step(step):
         trace = root.debug_trace
@@ -637,10 +616,11 @@ def build_editor(QtWidgets):
             else f"Building gate-by-gate trace on {backend_combo.currentText()}…"
         )
         protect_circuit()
-        worker = DebugWorker(
-            backend_combo.currentData(), circuit,
-            shot=shot_input.value() if replay else None, seed=seed_input.value()
-        )
+        worker = ProcessJob(make_request(
+            "replay" if replay else "debug", circuit, backend_combo.currentData(),
+            shot=shot_input.value() if replay else None,
+            seed=seed_input.value() if replay else 7,
+        ))
 
         def trace_ready(trace):
             root.debug_trace = trace
@@ -662,8 +642,15 @@ def build_editor(QtWidgets):
             debug_summary.setText("Trace unavailable.")
             status_label.setText(f"Debug trace failed: {message}")
 
-        worker.trace_ready.connect(trace_ready)
+        def trace_cancelled(message):
+            root.debug_trace = None
+            canvas.set_debug_operation(None)
+            debug_summary.setText("Trace cancelled; no new snapshots.")
+            status_label.setText(message)
+
+        worker.result_ready.connect(trace_ready)
         worker.failed.connect(trace_failed)
+        worker.cancelled.connect(trace_cancelled)
         worker.finished.connect(lambda: finish_job(worker))
         root._workers.append(worker)
         worker.start()
@@ -677,7 +664,9 @@ def build_editor(QtWidgets):
         except Exception as exc:
             status_label.setText(f"Circuit validation failed: {exc}")
             return
-        worker = SimulationWorker(backend_combo.currentData(), circuit, shots_input.value(), 7)
+        worker = ProcessJob(make_request(
+            "simulation", circuit, backend_combo.currentData(), shots=shots_input.value(),
+        ))
         run_button.setEnabled(False)
         debug_button.setEnabled(False)
         status_label.setText(f"Running on {backend_combo.currentText()}…")
@@ -710,10 +699,13 @@ def build_editor(QtWidgets):
 
         worker.result_ready.connect(show_result)
         worker.failed.connect(show_error)
+        worker.cancelled.connect(
+            lambda message: status_label.setText(message + " Previous result retained, if any."))
         worker.finished.connect(lambda: finish_job(worker))
         root._workers.append(worker)
         worker.start()
 
+    cancel_button.clicked.connect(cancel_active_job)
     run_button.clicked.connect(launch_simulation)
     debug_button.clicked.connect(lambda: launch_debug())
     replay_button.clicked.connect(lambda: launch_debug(replay=True))
@@ -733,6 +725,8 @@ def build_editor(QtWidgets):
     root.to_circuit = canvas.to_circuit
     root.state_visualizer = state_visualizer
     root.set_statevector = state_visualizer.set_statevector
+    root.cancel_button = cancel_button
+    root.cancel_active_job = cancel_active_job
     root.run_button = run_button
     root.debug_button = debug_button
     root.backend_combo = backend_combo

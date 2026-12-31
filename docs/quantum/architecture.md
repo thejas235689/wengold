@@ -47,7 +47,7 @@ The first version lives in `quantum/core/circuit_ir.py`. It uses zero-based logi
 
 ## Desktop integration
 
-The existing native app uses PyQt6 and builds workspace tabs in `wengold/native_studio.py`. Integrate the Quantum Studio tab through a lazy import so systems without quantum extras continue to launch. The standalone app is `python -m quantum_app`. Circuit simulation is dispatched through a QThread worker so the Qt event loop remains responsive. Cancellation and adaptive resource scheduling remain pending.
+The existing native app uses PyQt6 and builds workspace tabs in `wengold/native_studio.py`. Integrate the Quantum Studio tab through a lazy import so systems without quantum extras continue to launch. The standalone app is `python -m quantum_app`. Circuit simulation, ideal replay and provider debug traces run in dedicated local Python processes controlled by Qt. Cancelling terminates and reaps the active child before unlocking the circuit; a versioned bounded JSON response is accepted only if the job completes successfully and was not cancelled. Adaptive resource scheduling and remote hardware cancellation remain pending.
 
 ## Linux dependencies
 
