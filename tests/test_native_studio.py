@@ -484,3 +484,17 @@ def test_native_sv_agent_roles_keep_separate_results(native_window, monkeypatch)
     selector.setCurrentIndex(selector.findData("formal"))
     assert "formal draft" in output.toPlainText()
     assert calls == ["formal", "debug", "spec"]
+
+
+def test_loop_stitch_controls_and_busy_workspace_guard(native_window):
+    root, app, window = native_window
+    panel = window.workspace.loopStitchPanel
+    assert panel.inspectButton.isEnabled()
+    assert not panel.runButton.isEnabled()
+    assert not panel.approveButton.isEnabled()
+    panel.loopState["busy"] = True
+    try:
+        assert "Loop & Stitch" in window._active_operations()
+    finally:
+        panel.loopState["busy"] = False
+    assert "Loop & Stitch" not in window._active_operations()

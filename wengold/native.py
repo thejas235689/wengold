@@ -569,6 +569,7 @@ def build_window(state: dict):
                 ("DV Workflow", getattr(getattr(workspace, "dvWorkflow", None), "pipelineState", None)),
                 ("Synthesis / EDA", getattr(getattr(workspace, "implementation", None), "synthesisState", None)),
                 ("Wave Debug AI", getattr(getattr(workspace, "waveDebug", None), "debugState", None)),
+                ("Loop & Stitch", getattr(getattr(workspace, "loopStitchPanel", None), "loopState", None)),
             )
             for name, state in checks:
                 if not state:

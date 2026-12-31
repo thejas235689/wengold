@@ -259,3 +259,37 @@ output hashes. Large input files may be excerpted, which the result records.
 These roles generate read-only drafts or review notes. They do not edit RTL,
 run EDA, credit coverage, establish a proof, or grant signoff. Use the
 existing independent simulation and formal workflows to establish those results.
+
+
+## Optional local Kimi K3 C engine
+
+The `kimi-k3-in-c` preset connects to the local
+[upstream C executable](https://github.com/FareedKhan-dev/kimi-k3-in-c).
+It does not download or install weights, run a remote service, or request
+cloud access. Build and configure the engine separately, then provide local
+absolute paths (example paths only):
+
+```sh
+export WENGOLD_K3_BIN=/opt/kimi/k3
+export WENGOLD_K3_MODEL_DIR=/models/kimi-k3
+export WENGOLD_K3_TRUNK_DIR=/models/kimi-k3-packed
+export WENGOLD_K3_TOK_DIR=/models/kimi-k3-tokenizer
+export WENGOLD_K3_GEN=256
+export WENGOLD_K3_TIMEOUT=3600
+```
+
+Select Kimi K3 in Local AI or the DV Workflow preset chooser; the preset routes
+to the local engine. For CLI workflows, select `--backend kimi-k3-cli` where
+supported. Default chat mode uses one-turn XTML JSONL history in a private
+temporary directory, not prompt text in command-line arguments. It accepts
+a single nonempty assistant response only after the exact supplied history
+and rejects missing/invalid histories, changed input messages, timeouts and
+nonzero exits. The history is not retained and reasoning fields are not
+returned. No engineering draft is treated as executed or verified.
+
+`WENGOLD_K3_MODE=raw` selects the legacy plain completion protocol. It is
+not accepted for instruction-dependent drafting or failure explanations.
+Readiness checks establish only local executable/directory availability;
+tests exercise the protocol with a fake executable, not a real Kimi
+checkpoint. Check upstream build, model license and storage requirements
+before installation (full checkpoint is approximately 1.56 TB).

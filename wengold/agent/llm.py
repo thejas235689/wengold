@@ -38,8 +38,8 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 
-__all__ = ["LocalModel", "LLMUnavailable", "ModelInfo", "Preset", "PRESETS",
-           "probe", "preset", "from_env"]
+__all__ = ["LocalModel", "KimiK3CLIModel", "KIMI_K3_MODEL", "LLMUnavailable",
+           "ModelInfo", "Preset", "PRESETS", "probe", "preset", "from_env"]
 
 
 class LLMUnavailable(RuntimeError):
@@ -92,8 +92,8 @@ PRESETS: dict[str, Preset] = {
         instruction_tuned=True,
         backend="kimi-k3-cli",
         serve="Build the upstream C engine with make; configure WENGOLD_K3_* paths.",
-        note="Local Kimi K3 C inference adapter. Text-only batch generation via the "
-             "native CLI; no HTTP server, tools, image input or autonomous tool use. "
+        note="Local Kimi K3 C inference adapter. Text-only XTML chat via a local CLI; "
+             "raw completion is available explicitly, but not for engineering instructions. "
              "The full checkpoint is about 1.56 TB and needs a packed trunk directory.",
     ),
     GEMMA4_MODEL: Preset(
@@ -186,6 +186,7 @@ def from_env() -> LocalModel | None:
             preset_name=os.environ.get("WENGOLD_K3_PRESET", "auto"),
             max_tokens=int(os.environ.get("WENGOLD_K3_GEN", "256")),
             timeout=float(os.environ.get("WENGOLD_K3_TIMEOUT", "3600")),
+            mode=os.environ.get("WENGOLD_K3_MODE", "chat"),
         )
     url = os.environ.get("WENGOLD_LLM_URL", "").strip() or (
         DEFAULT_OPENAI if backend == "openai" else DEFAULT_OLLAMA)
@@ -193,14 +194,17 @@ def from_env() -> LocalModel | None:
 
 
 class KimiK3CLIModel:
-    """Safe batch adapter for FareedKhan-dev/kimi-k3-in-c."""
+    """Local one-turn Kimi XTML chat or explicitly configured raw completion."""
     def __init__(self, binary="k3", model_dir="", trunk_dir="", tokenizer_dir="",
-                 preset_name="auto", max_tokens=256, timeout=3600.0):
+                 preset_name="auto", max_tokens=256, timeout=3600.0, mode="chat"):
         self.binary, self.model_dir, self.trunk_dir = binary, model_dir, trunk_dir
         self.tokenizer_dir = tokenizer_dir or model_dir
         self.preset_name, self.max_tokens, self.timeout = preset_name, max_tokens, timeout
         self.backend, self.model, self.calls = "kimi-k3-cli", KIMI_K3_MODEL, 0
         self.preset = preset(self.model)
+        if mode not in ("chat", "raw"):
+            raise ValueError("WENGOLD_K3_MODE must be 'chat' or 'raw'")
+        self.mode = mode
 
     def ask(self, prompt: str, system: str = "") -> str:
         self.calls += 1
@@ -221,6 +225,10 @@ class KimiK3CLIModel:
         tok_dir = Path(self.tokenizer_dir).expanduser().resolve()
         if not model_dir.is_dir() or not trunk_dir.is_dir() or not tok_dir.is_dir():
             raise LLMUnavailable("Kimi K3 model, packed trunk and tokenizer paths must be existing directories.")
+        if self.mode == "chat":
+            return self._ask_chat(executable, model_dir, trunk_dir, tok_dir, prompt, system)
+        # Preserve the original explicit raw-completion path and its output
+        # integrity checks. It is not an instruction-following engine.
         full_prompt = (("System instructions:\n" + system.strip() + "\n\n") if system.strip() else "") + prompt
         with tempfile.TemporaryDirectory(prefix="wengold-kimi-k3-") as tmp:
             tmpdir = Path(tmp)
@@ -258,7 +266,62 @@ class KimiK3CLIModel:
                 raise LLMUnavailable("Kimi K3 returned no decoded text.")
             return answer.strip()
 
+    def _ask_chat(self, executable, model_dir, trunk_dir, tok_dir,
+                  prompt: str, system: str) -> str:
+        # The upstream XTML CLI resumes a history ending in a user message.
+        # Pass only paths/flags on argv, not any system/user prompt text.
+        if not isinstance(prompt, str) or not prompt.strip() or not isinstance(system, str):
+            raise LLMUnavailable("Kimi K3 requires a nonempty text prompt")
+        messages = ([{"role": "system", "content": system}] if system.strip() else [])
+        messages.append({"role": "user", "content": prompt})
+        with tempfile.TemporaryDirectory(prefix="wengold-kimi-k3-") as tmp:
+            tmpdir = Path(tmp)
+            history = tmpdir / "history.jsonl"
+            history.write_text("\n".join(json.dumps(row, ensure_ascii=False) for row in messages)
+                               + "\n", encoding="utf-8")
+            argv = [executable, str(model_dir), "--trunk", str(trunk_dir),
+                    "--preset", self.preset_name, "--tok", str(tok_dir),
+                    "--chat", "--history", str(history), "--gen", str(self.max_tokens),
+                    "--incremental", "--thinking-effort", "high"]
+            try:
+                proc = subprocess.run(argv, cwd=str(tmpdir), input="/exit\n",
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    encoding="utf-8", errors="replace", timeout=self.timeout, check=False)
+            except subprocess.TimeoutExpired as exc:
+                raise LLMUnavailable(f"Kimi K3 exceeded {self.timeout:g}s timeout; answer rejected.") from exc
+            except OSError as exc:
+                raise LLMUnavailable(f"Could not launch Kimi K3: {type(exc).__name__}") from exc
+            if proc.returncode != 0:
+                # Captured console output can include the prompt and the model's
+                # private reasoning channel: never return it to callers.
+                raise LLMUnavailable(f"Kimi K3 exited {proc.returncode}; chat turn rejected.")
+            try:
+                if history.stat().st_size > 4 * 1024 * 1024:
+                    raise ValueError("history too large")
+                records = [json.loads(line) for line in history.read_text(encoding="utf-8").splitlines()
+                           if line.strip()]
+                if not all(isinstance(row, dict) for row in records):
+                    raise ValueError("non-object history record")
+            except (OSError, ValueError) as exc:
+                raise LLMUnavailable("Kimi K3 did not produce a valid JSONL chat history.") from exc
+            if len(records) != len(messages)+1 or any(
+                    (observed.get("role"), observed.get("content")) != (expected["role"], expected["content"])
+                    for observed, expected in zip(records, messages)):
+                raise LLMUnavailable("Kimi K3 did not complete an assistant turn for the exact input history.")
+            if records[-1].get("role") != "assistant":
+                raise LLMUnavailable("Kimi K3 chat did not complete an assistant turn.")
+            answer = records[-1].get("content")
+            if not isinstance(answer, str) or not answer.strip():
+                raise LLMUnavailable("Kimi K3 returned no assistant response text.")
+            # Never return reasoning_content or log text from the private history.
+            return answer.strip()
+
+    def _require_instruction_following(self, job: str) -> None:
+        if self.mode != "chat":
+            raise LLMUnavailable(f"Kimi K3 raw completion cannot {job}; use XTML chat mode.")
+
     def explain_failure(self, verdict_text: str) -> str:
+        self._require_instruction_following("explain a failure")
         return self.ask("Explain this silicon-verification result in at most four sentences. Use only supplied evidence; do not invent causes or claim correctness.\n\n" + verdict_text,
                         system="You explain hardware verification evidence conservatively.")
 
@@ -267,6 +330,7 @@ class KimiK3CLIModel:
         return LocalModel.unfence(text)
 
     def draft_rtl(self, spec: str, language: str = "SystemVerilog") -> str:
+        self._require_instruction_following("draft RTL")
         return self.unfence(self.ask(f"Write synthesizable {language} for this specification. Return code only; do not claim it is verified.\n\n" + spec,
                                     system="You draft RTL conservatively and do not invent interfaces."))
 
@@ -283,6 +347,19 @@ class KimiK3CLIModel:
 def probe(endpoint: str = DEFAULT_OLLAMA, backend: str = "ollama",
           timeout: float = 2.0) -> ModelInfo:
     """Ask the server what it has. Raises LLMUnavailable if nothing answers."""
+    if backend == "kimi-k3-cli":
+        binary = os.environ.get("WENGOLD_K3_BIN", "k3")
+        model_dir = os.environ.get("WENGOLD_K3_MODEL_DIR", "").strip()
+        trunk_dir = os.environ.get("WENGOLD_K3_TRUNK_DIR", "").strip()
+        tok_dir = os.environ.get("WENGOLD_K3_TOK_DIR", "").strip() or model_dir
+        executable = (Path(binary).expanduser().is_file() and
+                      os.access(Path(binary).expanduser(), os.X_OK)
+                      if os.path.sep in binary else shutil.which(binary) is not None)
+        if not (executable and model_dir and trunk_dir and tok_dir and
+                all(Path(path).expanduser().is_dir() for path in (model_dir, trunk_dir, tok_dir))):
+            raise LLMUnavailable("Kimi K3 CLI is not configured; set WENGOLD_K3_* local paths.")
+        return ModelInfo(name=KIMI_K3_MODEL, backend=backend,
+                         endpoint="local executable", models=[KIMI_K3_MODEL])
     if backend == "openai":
         url = endpoint.rstrip("/") + "/models"
         data = _get_json(url, timeout)

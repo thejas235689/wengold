@@ -165,13 +165,15 @@ def generate_artifact(root: str | Path, spec_rel: str, rtl_rel: str,
         "note": "An AI-generated artifact needs human review and real EDA compilation/simulation",
     }
 
-def run_regression(root: str | Path, manifest_rel: str) -> dict:
+def run_regression(root: str | Path, manifest_rel: str, *,
+                   reviewed: dict | None = None) -> dict:
     spec = inspect_manifest(root, manifest_rel)
     if spec["kind"] not in ("simulation", "uvm", "rustdv_sim", "pss"):
         raise ValueError("regression must use reviewed simulation, UVM, RustDV or PSS manifest")
     if not spec["artifacts_expected"]:
         raise ValueError("regression manifest must declare real output evidence artifacts")
-    result = execute_manifest(root, manifest_rel)
+    result = (execute_manifest(root, manifest_rel, reviewed=reviewed)
+              if reviewed is not None else execute_manifest(root, manifest_rel))
     result["gate"] = ("tool_evidence_present" if result["ok"] else "failed_or_missing_evidence")
     result["note"] = ("Executable exit and artifacts are checked; this does not "
                       "establish assertion quality, correct UVM scoreboard or coverage closure")

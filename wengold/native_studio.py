@@ -381,6 +381,19 @@ def make_studio_tabs(state, QtCore, QtGui, QtWidgets, parent=None):
             alert(f"Agent plan failed: {exc}", True)
 
     agent_plan.clicked.connect(show_plan)
+    from .native_loop_stitch import make_loop_stitch_panel
+    loop_panel = make_loop_stitch_panel(root, lambda: state, QtCore, QtWidgets, alert)
+    agent_layout.addWidget(loop_panel)
+    tabs.loopStitchPanel = loop_panel
+    tabs.loopStitchViewer = loop_panel.viewer
+    tabs.loopStitchRunButton = loop_panel.previewButton
+    tabs.loopStitchIterations = loop_panel.iterations
+    tabs.loopStitchManifestInput = loop_panel.manifestInput
+    tabs.loopStitchManifestRunButton = loop_panel.runButton
+    tabs.loopStitchRepairRtl = loop_panel.repairRtl
+    tabs.loopStitchRepairEvidence = loop_panel.repairEvidence
+    tabs.loopStitchRepairButton = loop_panel.repairButton
+    tabs.loopStitchRepairApproveButton = loop_panel.approveButton
     tabs.addTab(agent_page, "Agents")
 
     # Quantum Design Studio is loaded lazily and shares the standalone editor.

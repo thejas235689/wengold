@@ -54,9 +54,11 @@ def _digest(path: Path) -> str:
 def _load(root, manifest_rel):
     root = Path(root).resolve()
     path = _inside(root, manifest_rel)
-    if path.stat().st_size > 64_000:
+    with path.open("rb") as stream:
+        raw = stream.read(64_001)
+    if len(raw) > 64_000:
         raise ValueError("manifest too large")
-    data = json.loads(path.read_text())
+    data = json.loads(raw.decode("utf-8"))
     if not isinstance(data, dict) or data.get("kind") not in FLOWS:
         raise ValueError("unknown or missing EDA flow kind")
     argv = data.get("argv")
@@ -91,12 +93,21 @@ def _load(root, manifest_rel):
         raise ValueError("timeout_seconds must be 1..900")
     # A manifest is intentionally a reviewed executable configuration.
     # It must be explicitly selected by an engineer in the UI.
-    return root, data, binary, argv, inputs, outputs, timeout, _digest(path)
+    return root, data, binary, argv, inputs, outputs, timeout, hashlib.sha256(raw).hexdigest()
 
 
-def execute_manifest(project_root: str | Path, manifest_rel: str) -> dict:
+def execute_manifest(project_root: str | Path, manifest_rel: str, *,
+                     reviewed: dict | None = None) -> dict:
     root, spec, binary, argv, inputs, outputs, timeout, manifest_hash = _load(
         project_root, manifest_rel)
+    # When the caller has an explicit review snapshot, compare the exact
+    # loaded bytes/inputs and executable path before any subprocess runs.
+    if reviewed is not None:
+        actual = {"manifest_sha256": manifest_hash, "inputs_sha256": inputs,
+                  "executable": binary, "argv": argv, "kind": spec["kind"],
+                  "artifacts_expected": list(outputs), "timeout_seconds": timeout}
+        if any(reviewed.get(key) != value for key, value in actual.items()):
+            raise RuntimeError("reviewed manifest or its input/executable changed; review again")
     before_outputs = {
         name: (path.stat().st_mtime_ns, _digest(path)) if path.is_file() else None
         for name, path in outputs.items()
