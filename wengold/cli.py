@@ -967,19 +967,82 @@ def cmd_learn(args) -> int:
     """Methods, and the jobs the exact code cannot do on its own."""
     from .graph.model import NodeKind
 
+    if args.task in ("beal", "fermat", "poincare"):
+        from .learn.verification_ml import describe, run, systemverilog
+        try:
+            if args.save:
+                raise ValueError("the demo fits in memory. Use --json or --emit-sv to export results")
+            if args.path != ".":
+                raise ValueError("the demo uses built-in data and takes no project path")
+            report = run(args.task, seed=args.seed, depth=args.depth, episodes=args.episodes,
+                         width=args.width, requirement=args.requirement)
+        except ValueError as exc:
+            print(f"wengold learn {args.task}: {exc}", file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps(report, indent=2, allow_nan=False))
+        elif args.emit_sv:
+            code = systemverilog(report)
+            if not code or report.get("success") is False:
+                print("No matching assertion or successful trace to emit.", file=sys.stderr)
+                return 1
+            print(code)
+        else:
+            print(describe(report))
+        return 0
+
+    # Waveform clients may pass a Namespace with only task, path and show.
+    if getattr(args, "emit_sv", False) or any(
+            getattr(args, key, None) is not None for key in ("depth", "width", "requirement")):
+        print("These options require learn beal, fermat or poincare.", file=sys.stderr)
+        return 2
+
+    if args.task == "rh":
+        from .learn.rh_agent import run
+        try:
+            values = None
+            if args.path != ".":
+                with Path(args.path).open("rb") as stream:
+                    raw = stream.read(1_000_001)
+                if len(raw) > 1_000_000:
+                    raise ValueError("ordinate file exceeds 1 MB")
+                values = json.loads(raw)
+                if not isinstance(values, list):
+                    raise ValueError("expected a JSON number array")
+            report = run(values)
+        except (OSError, ValueError, RecursionError) as exc:
+            print(f"wengold learn rh: {exc}", file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps(report, indent=2, allow_nan=False))
+        else:
+            print(f"RH research · {report['rh_status']} · {report['source']}")
+            print(f"{report['train_size']} training and {report['test_size']} held-out forecasts")
+            print(f"{'Method':<18} {'MAE':>11} {'RMSE':>11}")
+            for method, metrics in report["metrics"].items():
+                print(f"{method:<18} {metrics['mae']:>11.6f} {metrics['rmse']:>11.6f}")
+            print(report["summary"])
+            print(report["scope"])
+        return 0
+
     if args.task == "waveform":
         # `learn waveform <dump.vcd>` — the features the README describes. It reads
-        # a VCD rather than a project, because that is what a waveform is.
+        # a simulator dump rather than a project.
         import os
         from .learn.waveform_features import (activity_summary, waveform_dataset)
-        from .wave import from_vcd
+        from .wave import from_fst, from_vcd
         if not os.path.exists(args.path):
             print(f"  no such file: {args.path}")
             return 2
         if not args.path.lower().endswith((".vcd", ".fst")):
-            print(f"  waveform expects a .vcd dump, got: {args.path}")
+            print(f"  waveform expects a .vcd or .fst dump, got: {args.path}")
             return 2
-        wave = from_vcd(args.path)
+        try:
+            reader = from_fst if args.path.lower().endswith(".fst") else from_vcd
+            wave = reader(args.path)
+        except (OSError, ValueError) as exc:
+            print(f"  waveform decode error: {exc}")
+            return 2
         names, X = waveform_dataset(wave)
         print(f"  {len(names)} signal(s) × {len(X[0]) if X else 0} feature(s)")
         print(f"  {activity_summary(wave)['verdict']}\n")
@@ -1131,6 +1194,20 @@ def cmd_learn(args) -> int:
                   f" neighbourhood, or raise --min-pts)")
         return 0
 
+    if args.task == "assumptions":
+        from .learn.assumptions import KNOWN_ASSUMPTIONS
+        print(f"  {'name':<10}{'status':<12}statement")
+        print("  " + "-" * 74)
+        for a in KNOWN_ASSUMPTIONS.values():
+            print(f"  {a.id:<10}{a.status:<12}{a.statement[:56]}")
+            if a.note:
+                print(f"  {'':<22}{a.note[:70]}")
+        print("\n  An assumption is UNPROVEN or REFUTED; there is no PROVED, "
+              "because an")
+        print("  assumption is the thing you did not prove. A result citing one "
+              "is CONDITIONAL.")
+        return 0
+
     if args.task == "rl":
         from .kernel.validity import Result
         from .learn import rl
@@ -1171,6 +1248,18 @@ def cmd_learn(args) -> int:
         scored = [(n, r) for n, r in rows if "error" not in r]
         best = max(scored, key=lambda t: (t[1]["mean_settled"],
                                           -t[1]["mean_cost"]))
+        if args.assume:
+            from .learn.assumptions import conditional_result
+            try:
+                s = conditional_result("learn rl", *args.assume)
+            except KeyError as e:
+                print(f"\n  cannot cite that assumption: {e}")
+                return 1
+            print(f"\n  {s.describe()}")
+            if s.status != "VALID":
+                print("  These numbers are conditional on a premise nobody has "
+                      "proved. Quote them with the premise, or not at all.")
+
         print(f"\n  best on this problem: {best[0]}")
         if best[0] in ("random", "cheapest first", "greedy ratio"):
             print("  No learned policy beats the simple heuristic here.")
@@ -1367,6 +1456,25 @@ def cmd_sv_agent(args) -> int:
     return 0
 
 
+def cmd_satya(args) -> int:
+    from .ai_workbench import satya_run
+
+    if args.operation not in ("demo", "backends") and not args.model:
+        print("wengold: satya: a project-relative model is required", file=sys.stderr)
+        return 2
+    try:
+        report = satya_run(args.root, args.model, args.operation, backend=args.backend,
+                           action=args.action, seed=args.seed, axes=args.axis,
+                           skews=tuple(args.skew_us or [0]), tries=args.tries)
+    except (OSError, ValueError) as exc:
+        print(f"wengold: satya: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(report, indent=2))
+    if report["status"] in ("generated_inconclusive", "runtime_inconclusive", "campaign_inconclusive"):
+        return 3
+    return 0 if report["ok"] else 1
+
+
 def main(argv=None) -> int:
     from . import __version__ as _version
     parser = argparse.ArgumentParser(prog="wengold",
@@ -1377,6 +1485,19 @@ def main(argv=None) -> int:
     parser.add_argument("--version", action="version",
                         version=f"wengold {_version}")
     sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("satya", help="run local Satya PSS and report bounded evidence")
+    p.add_argument("operation", choices=("parse", "check", "solve", "gen", "backends", "demo", "run", "campaign"))
+    p.add_argument("model", nargs="?", default="", help="project-relative .pss, .psf or .json")
+    p.add_argument("--root", default=".", help="project root")
+    p.add_argument("--backend", choices=("uvm", "c", "fw", "bench", "json", "trace"), default="uvm")
+    p.add_argument("--action", default="", help="root action for solve, generate or demo")
+    p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--axis", action="append", default=[], help="campaign: action.field=integer[,integer]")
+    p.add_argument("--skew-us", type=int, action="append", default=None,
+                   help="campaign: one timing skew in us (repeatable)")
+    p.add_argument("--tries", type=int, default=4, help="campaign: bounded solving tries (1..8)")
+    p.set_defaults(func=cmd_satya)
 
     p = sub.add_parser("multi-rag", help="inspect project-local retrieval context without a model")
     p.add_argument("path", nargs="?", default=".", help="project root")
@@ -1682,10 +1803,21 @@ def main(argv=None) -> int:
     p.add_argument("--out", help="write the emitted RTL here")
     p.set_defaults(func=cmd_spec_from_text)
 
-    p = sub.add_parser("learn", help="machine learning over the graph")
+    p = sub.add_parser("learn", help="machine learning and research agents",
+                       epilog="rh predicts zeta gaps. beal scores overflow. poincare searches FIFO "
+                              "states. fermat drafts FIFO assertions. See docs/VERIFICATION_ML.md.")
     p.add_argument("task", nargs="?", default="cluster",
                    choices=["cluster", "supervised", "rl", "regress", "dbscan",
-                            "generative", "waveform"])
+                            "generative", "waveform", "assumptions", "rh",
+                            "beal", "poincare", "fermat"])
+    output = p.add_mutually_exclusive_group()
+    output.add_argument("--json", action="store_true",
+                        help="rh, beal, poincare, fermat: output metrics and results as JSON")
+    output.add_argument("--emit-sv", action="store_true",
+                        help="beal, poincare, fermat: print a demo SystemVerilog fragment")
+    p.add_argument("--width", type=int, help="beal: unsigned width (8, 12, 16, 24 or 32)")
+    p.add_argument("--depth", type=int, help="poincare: FIFO depth (2, 4, 8 or 16)")
+    p.add_argument("--requirement", help="fermat: one English FIFO flag requirement")
     p.add_argument("path", nargs="?", default=".")
     p.add_argument("--include", action="append", default=[])
     p.add_argument("--define", action="append", default=[])
@@ -1697,6 +1829,9 @@ def main(argv=None) -> int:
                         "neighbours (1 floods on a big design)")
     p.add_argument("--designs", type=int, default=16, help="designs to generate")
     p.add_argument("--episodes", type=int, default=2000)
+    p.add_argument("--assume", action="append", default=[], metavar="NAME",
+                   help="an unproven premise this run rests on (e.g. GRH). The "
+                        "result is reported CONDITIONAL, never VALID")
     p.add_argument("--algo", default="linear",
                    choices=["linear", "dqn", "ppo", "all"],
                    help="with --task rl: which learner to train. 'all' trains each "

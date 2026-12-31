@@ -85,3 +85,56 @@ def test_failed_evidence_is_visible_but_does_not_disappear(tmp_path):
     report = evaluate_quality_gates(manifest, tmp_path)
     # Readiness means inspectable evidence, not a technical pass.
     assert report["gates"]["rate-sva"]["status"] == "READY_FOR_RATING"
+    assert any(row["result"] == "failed" for row in report["gates"]["rate-sva"]["evidence"])
+
+
+def test_absolute_path_inside_project_is_not_relative(tmp_path):
+    manifest = _manifest(tmp_path)
+    row = next(a for a in manifest["artifacts"] if a["gate"] == "rate-testplan")
+    row["path"] = str(tmp_path / "artifact.md")
+    report = evaluate_quality_gates(manifest, tmp_path)
+    assert report["gates"]["rate-testplan"]["status"] == "BLOCKED"
+    assert any("absolute paths" in issue for issue in report["gates"]["rate-testplan"]["issues"])
+
+
+def test_malformed_artifact_and_result_are_blocked_without_typeerror(tmp_path):
+    manifest = _manifest(tmp_path)
+    row = next(a for a in manifest["artifacts"] if a["gate"] == "rate-testplan")
+    row["artifact_type"] = []
+    row["evidence"][0]["result"] = []
+    row["rtl_refs"][0]["signals"] = [None]
+    report = evaluate_quality_gates(manifest, tmp_path)
+    assert report["gates"]["rate-testplan"]["status"] == "BLOCKED"
+    assert report["gates"]["rate-sva"]["status"] == "READY_FOR_RATING"
+
+
+def test_unknown_gate_is_not_silently_ignored(tmp_path):
+    manifest = _manifest(tmp_path)
+    manifest["artifacts"].append({"gate": []})
+    report = evaluate_quality_gates(manifest, tmp_path)
+    assert report["gates_ready"] == 6
+    assert report["overall_status"] == "INCOMPLETE"
+    assert report["manifest_issues"]
+
+
+def test_duplicate_artifact_ids_block_the_gate(tmp_path):
+    manifest = _manifest(tmp_path)
+    row = next(a for a in manifest["artifacts"] if a["gate"] == "rate-testplan")
+    manifest["artifacts"].append(row.copy())
+    report = evaluate_quality_gates(manifest, tmp_path)
+    assert report["gates"]["rate-testplan"]["status"] == "BLOCKED"
+    assert any("duplicate artifact_id" in issue for issue in report["gates"]["rate-testplan"]["issues"])
+
+
+def test_symlink_escape_blocks_gate(tmp_path):
+    manifest = _manifest(tmp_path)
+    outside = tmp_path.parent / (tmp_path.name + '-outside.md')
+    outside.write_text('not project evidence')
+    link = tmp_path / 'out.md'
+    try:
+        link.symlink_to(outside)
+    except (OSError, NotImplementedError):
+        __import__('pytest').skip('symlinks not supported')
+    row = next(a for a in manifest["artifacts"] if a["gate"] == "rate-testplan")
+    row["path"] = link.name
+    assert evaluate_quality_gates(manifest, tmp_path)["gates"]["rate-testplan"]["status"] == "BLOCKED"

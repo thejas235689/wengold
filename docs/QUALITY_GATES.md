@@ -83,5 +83,7 @@ from wengold.quality_gates import evaluate_quality_gates
 report = evaluate_quality_gates(manifest, project_root="./project")
 ```
 
-The report deliberately sets every score and the weighted overall score to
-`None`. It reports readiness only.
+The report preserves each validated evidence record (including failed and
+inconclusive results), rejects malformed gate entries and duplicate artifact ids,
+and deliberately sets every score and the weighted overall score to `None`.
+It reports structural readiness only.

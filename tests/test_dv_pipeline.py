@@ -40,13 +40,15 @@ def test_pdf_is_never_treated_as_prompt_text(project):
         dv_pipeline.intake(project, "spec/spec.pdf", "rtl/counter.sv")
 
 
-@pytest.mark.parametrize("kind", ["verification_plan", "uvm", "sva", "testcases"])
+@pytest.mark.parametrize("kind", sorted(dv_pipeline.PROMPTS))
 def test_local_ai_artifacts_are_drafts(project, monkeypatch, kind):
     class Local:
         def _require_instruction_following(self, *_): pass
         def ask(self, prompt, system=""):
             assert "REQ-01" in prompt
             assert "DRAFT" in system
+            assert "MANDATORY ARTIFACT EVIDENCE SECTIONS" in prompt
+            assert "NOT_RUN" in prompt
             return "DRAFT: requirements and UVM tests subject to review"
     monkeypatch.setattr(dv_pipeline, "model_client", lambda *_args: Local())
     out = dv_pipeline.generate_artifact(
@@ -54,6 +56,7 @@ def test_local_ai_artifacts_are_drafts(project, monkeypatch, kind):
         "ollama", "http://127.0.0.1:11434", "local-model")
     assert out["status"] == "draft_not_verified"
     assert out["kind"] == kind
+    assert len(out["evidence_contract_required"]) == 5
     assert out["spec_sha256"] == dv_pipeline.intake(
         project, "spec/requirements.md", "rtl/counter.sv")["spec_sha256"]
 

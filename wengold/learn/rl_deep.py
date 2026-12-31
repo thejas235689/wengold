@@ -35,7 +35,7 @@ from collections import deque
 from .autograd import (Tensor, add_bias, backward, matmul, mean_rows, relu,
                        scale, sgd_step, softmax)
 from .rl import (Q_KEYS, Q_SCALE, LinearQ, OrderingEnv, greedy_ratio,
-                 cheapest_first, random_policy, _run, evaluate)
+                 cheapest_first, evaluate_random, _run, evaluate)
 
 __all__ = ["DQN", "PPO", "train_dqn", "train_ppo", "ALGORITHMS",
            "compare", "policy_loss_ppo"]
@@ -375,7 +375,7 @@ def compare(instances, test_set, episodes: int = 600, seed: int = 0,
 
     algos = algos or ["linear", "dqn", "ppo"]
     rows: list[tuple[str, dict]] = [
-        ("random", evaluate(random_policy, test_set)),
+        ("random", evaluate_random(test_set, seed=seed)),
         ("cheapest first", evaluate(cheapest_first, test_set)),
         ("greedy ratio", evaluate(greedy_ratio, test_set)),
     ]
