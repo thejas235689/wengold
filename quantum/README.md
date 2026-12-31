@@ -9,8 +9,30 @@ python3.11 -m venv .venv-quantum
 . .venv-quantum/bin/activate
 python -m pip install -e '.[quantum]'
 python -m pip install -e '.[native]'
-python -m wengold.quantum_app
+python -m quantum_app
 ```
+
+### Optional engines and Linux installation
+
+The Linux launcher does not automatically install optional simulator packages.
+For an isolated installation from a complete checkout:
+
+```sh
+python3.11 -m venv .venv-quantum
+. .venv-quantum/bin/activate
+python -m pip install '.[native,quantum]'
+wengold-quantum --check-backends --require-backend qiskit --require-backend cirq
+wengold-quantum
+wengold desktop --native /path/to/project
+```
+
+Use the same interpreter for installing and running dependencies. The headless
+check performs a tiny ideal Bell-state simulation for each discovered local
+engine. JSON reports missing dependencies, execution failures, or a passed smoke
+with fidelity. Missing optional engines do not fail the command unless explicitly
+required; an installed engine that fails the smoke always causes exit 1.
+A pass is not full backend certification, noise validation, or hardware testing.
+The ideal shot replay has no optional simulator dependency.
 
 QuEST is a native C/C++ dependency and is built separately; see [quantum/native/README.md](native/README.md) for the pinned v4.2.0 bridge build and [docs/quantum/architecture.md](../docs/quantum/architecture.md) for the backend contract. Qiskit and Cirq are optional runtime dependencies.
 

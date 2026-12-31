@@ -284,3 +284,69 @@ endmodule
     assert "PASS: Satya stimulus" in report["evidence"][-1]["output"]
     broken = wb.validate_rtl(dut.replace("count + 1", "count"), model, "tb.sv", "tb")
     assert broken["simulation"] == "fail", broken
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"axes": ["--out=/tmp/escape"]}, {"axes": ["test.value=bins"]},
+    {"axes": ["test.value=1,1"]}, {"axes": ["test.value=9223372036854775808"]},
+    {"axes": ["test.a=1,2,3,4", "test.b=1,2,3,4", "test.c=1,2,3,4,5"]},
+    {"tries": 9}, {"skews": (1001,)},
+])
+def test_campaign_rejects_unbounded_or_injected_options(model, kwargs):
+    with pytest.raises(ValueError):
+        wb.satya_run(model, "simple.pss", "campaign", **kwargs)
+
+
+@pytest.mark.parametrize("operation", ["run", "campaign"])
+def test_new_operations_reject_escape_and_flags(model, operation):
+    with pytest.raises(ValueError):
+        wb.satya_run(model, "../escape.pss", operation)
+    with pytest.raises(ValueError):
+        wb.satya_run(model, "simple.pss", operation, action="--out")
+    (model / "bad.psf").write_text("-pss ../escape.pss\n")
+    with pytest.raises(ValueError):
+        wb.satya_run(model, "bad.psf", operation)
+
+
+def test_campaign_missing_manifest_is_failure(model, fake_satya, monkeypatch):
+    monkeypatch.setattr(wb, "run_tool", lambda *a, **kw: {"ok": True, "exit_code": 0, "output": ""})
+    report = wb.satya_run(model, "simple.pss", "campaign")
+    assert report["status"] == "campaign_failed" and not report["ok"]
+
+
+def test_real_satya_native_run_and_campaign(model, capsys):
+    if not shutil.which("satya"):
+        if os.environ.get("WENGOLD_REQUIRE_SATYA") == "1":
+            pytest.fail("required Satya executable missing")
+        pytest.skip("Satya is not installed")
+    from wengold.cli import main
+
+    (model / "native.pss").write_text('''
+    import std_pkg::*;
+    component pss_top {
+      action test { int result; exec body { result = 6; message("native=%d", result); } };
+    };
+    ''')
+    assert main(["satya", "run", "native.pss", "--root", str(model), "--seed", "7"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == "runtime_completed" and "native=6" in report["trace"]
+    (model / "native.pss").write_text('''
+    import std_pkg::*;
+    component pss_top { action test { exec body { fatal("model failure"); } }; };
+    ''')
+    assert main(["satya", "run", "native.pss", "--root", str(model)]) == 1
+    assert json.loads(capsys.readouterr().out)["status"] == "runtime_failed"
+
+    args = ["satya", "campaign", "simple.pss", "--root", str(model),
+            "--action", "test", "--tries", "2"]
+    assert main([*args, "--axis", "test.value=1,3"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == "campaign_generated_unverified"
+    assert (report["planned"], report["requested"], report["unfilled"]) == (2, 2, 0)
+    assert set(report["artifacts"]) == set(wb._SATYA_CAMPAIGN_ARTIFACTS)
+    manifest = json.loads(report["artifacts"]["manifest.json"]["code"])
+    assert manifest["planned"] == 2
+    assert not any(p.name.startswith("campaign") for p in model.iterdir())
+    assert main([*args, "--axis", "test.value=4"]) == 3
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == "campaign_inconclusive" and report["unfilled"] == 1

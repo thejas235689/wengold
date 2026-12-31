@@ -1464,12 +1464,13 @@ def cmd_satya(args) -> int:
         return 2
     try:
         report = satya_run(args.root, args.model, args.operation, backend=args.backend,
-                           action=args.action, seed=args.seed)
+                           action=args.action, seed=args.seed, axes=args.axis,
+                           skews=tuple(args.skew_us or [0]), tries=args.tries)
     except (OSError, ValueError) as exc:
         print(f"wengold: satya: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(report, indent=2))
-    if report["status"] == "generated_inconclusive":
+    if report["status"] in ("generated_inconclusive", "runtime_inconclusive", "campaign_inconclusive"):
         return 3
     return 0 if report["ok"] else 1
 
@@ -1486,12 +1487,16 @@ def main(argv=None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("satya", help="run local Satya PSS and report bounded evidence")
-    p.add_argument("operation", choices=("parse", "check", "solve", "gen", "backends", "demo"))
+    p.add_argument("operation", choices=("parse", "check", "solve", "gen", "backends", "demo", "run", "campaign"))
     p.add_argument("model", nargs="?", default="", help="project-relative .pss, .psf or .json")
     p.add_argument("--root", default=".", help="project root")
     p.add_argument("--backend", choices=("uvm", "c", "fw", "bench", "json", "trace"), default="uvm")
     p.add_argument("--action", default="", help="root action for solve, generate or demo")
     p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--axis", action="append", default=[], help="campaign: action.field=integer[,integer]")
+    p.add_argument("--skew-us", type=int, action="append", default=None,
+                   help="campaign: one timing skew in us (repeatable)")
+    p.add_argument("--tries", type=int, default=4, help="campaign: bounded solving tries (1..8)")
     p.set_defaults(func=cmd_satya)
 
     p = sub.add_parser("multi-rag", help="inspect project-local retrieval context without a model")

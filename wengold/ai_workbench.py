@@ -303,10 +303,121 @@ def _satya_trace_is_inconclusive(summary: dict) -> bool:
                     "unsatisfied_trace_count", "counted_constraint_failure")))
 
 
+_SATYA_CAMPAIGN_ARTIFACTS = ("manifest.json", "campaign.c", "campaign.sv",
+                             "satya_campaign.h", "coverage.py")
+
+
+def _satya_campaign_args(axes, skews, tries) -> tuple[list[str], int]:
+    # Only explicit numeric domains; model-expanded bins/edges can exceed the
+    # wrapper's budget. Do not accept arbitrary upstream command-line flags.
+    if type(tries) is not int or not 1 <= tries <= 8:
+        raise ValueError("Satya campaign tries must be 1..8")
+    if not isinstance(axes, (list, tuple)) or len(axes) > 4:
+        raise ValueError("Satya campaign supports at most four explicit axes")
+    if not isinstance(skews, (list, tuple)) or not 1 <= len(skews) <= 8 or any(
+            type(n) is not int or abs(n) > 1000 for n in skews):
+        raise ValueError("Satya campaign requires 1..8 skews of -1000..1000 us")
+    if len(set(skews)) != len(skews):
+        raise ValueError("Satya campaign skews must be unique")
+    cases = len(skews)
+    selectors = set()
+    args = ["--tries", str(tries), "--skew-us", ",".join(map(str, skews))]
+    for axis in axes:
+        if not isinstance(axis, str) or len(axis) > 512:
+            raise ValueError("invalid Satya campaign axis")
+        match = re.fullmatch(r"([A-Za-z_]\w*(?:\[[0-9]{1,3}\])?\.[A-Za-z_]\w*)="
+                             r"(-?\d{1,19}(?:,-?\d{1,19}){0,7})", axis, re.ASCII)
+        if not match:
+            raise ValueError("Satya campaign axis must be action.field=integer[,integer] (1..8 values)")
+        selector, values = match.groups()
+        numbers = list(map(int, values.split(",")))
+        if selector in selectors or len(set(numbers)) != len(numbers) or any(
+                not -(2**63) <= n < 2**63 for n in numbers):
+            raise ValueError("Satya campaign axes must have unique selectors and signed 64-bit values")
+        selectors.add(selector)
+        cases *= len(numbers)
+        if cases > 64:
+            raise ValueError("Satya campaign exceeds 64 requested cases")
+        args.extend(("--axis", axis))
+    return args, cases
+
+
+def _satya_artifact(path: Path) -> bytes:
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > _SATYA_MAX_ARTIFACT:
+        raise ValueError("Satya did not emit a bounded regular artifact")
+    raw = path.read_bytes()
+    if not raw.strip() or len(raw) > _SATYA_MAX_ARTIFACT:
+        raise ValueError("Satya artifact is empty or oversized")
+    return raw
+
+
+def _satya_native_run(argv, base):
+    with tempfile.TemporaryDirectory(prefix="wengold-satya-run-") as tmp:
+        trace = Path(tmp) / "runtime.trace"
+        res = run_tool([*argv, "-o", str(trace)], cwd=str(base), timeout=45)
+        report = {**res, "status": "runtime_failed",
+                  "note": "Native portable Satya execution only. " + _SATYA_SCOPE}
+        try:
+            raw = _satya_artifact(trace)
+            code = raw.decode("utf-8")
+            scenario = _satya_trace_summary(code)
+            report.update(trace=code[:_SATYA_PREVIEW], truncated=len(code) > _SATYA_PREVIEW,
+                          sha256=hashlib.sha256(raw).hexdigest(), scenario=scenario)
+        except (OSError, UnicodeError, ValueError) as exc:
+            return {**report, "ok": False, "error": str(exc)}
+        if not res["ok"]:
+            return report
+        inconclusive = _satya_trace_is_inconclusive(scenario)
+        return {**report, "ok": not inconclusive,
+                "status": "runtime_inconclusive" if inconclusive else "runtime_completed"}
+
+
+def _satya_campaign(argv, base, campaign_args, expected_cases):
+    with tempfile.TemporaryDirectory(prefix="wengold-satya-campaign-") as tmp:
+        out = Path(tmp) / "suite"  # Satya requires a new directory.
+        res = run_tool([*argv, *campaign_args, "-o", str(out)], cwd=str(base), timeout=45)
+        report = {**res, "ok": False, "status": "campaign_failed",
+                  "note": "Generated campaign previews only; no target code executed. " + _SATYA_SCOPE}
+        try:
+            if out.is_symlink() or not out.is_dir():
+                raise ValueError("Satya did not create a campaign directory")
+            raw = _satya_artifact(out / "manifest.json")
+            payload = json.loads(raw)
+            planned, requested = payload["planned"], payload["requested"]
+            cases, unfilled = payload["cases"], payload["unfilled"]
+            if (payload["schema"] != "satya-campaign-1" or type(planned) is not int
+                    or type(requested) is not int or requested != expected_cases
+                    or not 0 <= planned <= requested <= 64
+                    or not isinstance(cases, list) or not isinstance(unfilled, list)
+                    or len(cases) != planned or len(unfilled) != requested - planned):
+                raise ValueError("invalid Satya campaign manifest accounting")
+            names = _SATYA_CAMPAIGN_ARTIFACTS if planned else ("manifest.json", "coverage.py")
+            artifacts = {}
+            total = 0
+            for name in names:
+                data = raw if name == "manifest.json" else _satya_artifact(out / name)
+                total += len(data)
+                if total > _SATYA_MAX_ARTIFACT:
+                    raise ValueError("Satya campaign artifacts exceed 16 MiB combined")
+                code = data.decode("utf-8")
+                artifacts[name] = {"sha256": hashlib.sha256(data).hexdigest(),
+                                   "code": code[:_SATYA_PREVIEW],
+                                   "truncated": len(code) > _SATYA_PREVIEW}
+            report.update(planned=planned, requested=requested, unfilled=len(unfilled),
+                          artifacts=artifacts)
+        except (OSError, UnicodeError, ValueError, KeyError, TypeError, RecursionError) as exc:
+            return {**report, "error": str(exc)}
+        if unfilled:
+            return {**report, "status": "campaign_inconclusive"}
+        if res["ok"] and planned:
+            return {**report, "ok": True, "status": "campaign_generated_unverified"}
+        return report
+
+
 def satya_run(root: str | Path, model_rel: str, operation: str, *, backend: str = "uvm",
-              action: str = "", seed: int = 1) -> dict:
+              action: str = "", seed: int = 1, axes=(), skews=(0,), tries=4) -> dict:
     """Run Satya without a shell. A successful invocation is not signoff."""
-    if operation not in ("parse", "check", "solve", "gen", "backends", "demo"):
+    if operation not in ("parse", "check", "solve", "gen", "backends", "demo", "run", "campaign"):
         raise ValueError("unsupported Satya operation")
     if backend not in SATYA_BACKENDS:
         raise ValueError("unsupported Satya generation backend")
@@ -314,16 +425,24 @@ def satya_run(root: str | Path, model_rel: str, operation: str, *, backend: str 
         raise ValueError("Satya seed must be an unsigned 64-bit integer")
     if action and not re.fullmatch(r"[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*", action, re.ASCII):
         raise ValueError("invalid Satya root action")
+    if operation != "campaign" and (axes or tuple(skews) != (0,) or tries != 4):
+        raise ValueError("campaign options require the campaign operation")
+    campaign_args, expected_cases = (_satya_campaign_args(axes, skews, tries)
+                                     if operation == "campaign" else ([], 0))
     base = Path(root).resolve()
     files = [] if operation in ("backends", "demo") else _satya_models(base, model_rel)
     exe = shutil.which("satya")
     if not exe:
         return {"ok": False, "status": "unavailable", "output": "Satya not installed"}
     argv = [exe, operation, *files]
-    if operation in ("solve", "gen", "demo"):
+    if operation in ("solve", "gen", "demo", "run", "campaign"):
         argv += ["--seed", str(seed)]
         if action:
             argv += ["--action", action]
+    if operation == "run":
+        return _satya_native_run(argv, base)
+    if operation == "campaign":
+        return _satya_campaign(argv, base, campaign_args, expected_cases)
     if operation != "gen":
         res = run_tool(argv, cwd=str(base), timeout=45)
         status = {
