@@ -12,6 +12,8 @@ from typing import Mapping
 
 DEFAULT_MAX_TERMS = 20_000
 DEFAULT_MAX_PAIRS = 20_000
+MAX_MODULUS = 1_000_000
+MAX_REDUCTION_STEPS = 100_000
 
 
 def _prime(p: int) -> bool:
@@ -72,7 +74,11 @@ def _subtract(a, b, p):
 def _normal_form(poly, basis, p, max_terms):
     work = dict(poly)
     remainder = {}
+    steps = 0
     while work:
+        steps += 1
+        if steps > MAX_REDUCTION_STEPS:
+            raise ValueError(f"polynomial reduction step limit exceeded ({MAX_REDUCTION_STEPS})")
         lm, lc = _leading(work)
         reduced = False
         for divisor in basis:
@@ -112,6 +118,10 @@ def groebner_basis(generators: list[dict[tuple[int, ...], int]],
     """Compute a reduced-ish Groebner basis over F_p using lex order."""
     if not isinstance(p, int) or isinstance(p, bool):
         raise TypeError("p must be an integer")
+    if p > MAX_MODULUS:
+        raise ValueError(f"coefficient modulus exceeds safety cap ({MAX_MODULUS})")
+    if type(max_terms) is not int or max_terms < 1 or type(max_pairs) is not int or max_pairs < 0:
+        raise ValueError("max_terms must be positive and max_pairs nonnegative integers")
     if not _prime(p):
         raise ValueError("coefficient modulus p must be prime")
     if not variables or len(set(variables)) != len(variables):
@@ -139,6 +149,10 @@ def groebner_basis(generators: list[dict[tuple[int, ...], int]],
             reduced = _normal_form(cleaned, basis, p, max_terms)
             if reduced:
                 basis.append(reduced)
+                if len(basis) > max_terms:
+                    raise ValueError("Groebner basis size limit exceeded")
+    if len(basis) * (len(basis) - 1) // 2 > max_pairs:
+        raise ValueError(f"Buchberger pair limit exceeded ({max_pairs})")
     pairs = [(i, j) for i in range(len(basis)) for j in range(i)]
     processed = 0
     while pairs:
@@ -151,6 +165,8 @@ def groebner_basis(generators: list[dict[tuple[int, ...], int]],
         if r:
             k = len(basis)
             basis.append(r)
+            if processed + len(pairs) + k > max_pairs:
+                raise ValueError(f"Buchberger pair limit exceeded ({max_pairs})")
             pairs.extend((k, q) for q in range(k))
             if len(basis) > max_terms:
                 raise ValueError("Groebner basis size limit exceeded")

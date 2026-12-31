@@ -66,3 +66,11 @@ def test_result_is_not_misrepresented_as_rational_points():
         "EXACT_FINITE_FIELD_COMPUTATION_NOT_RATIONAL_POINT_PROOF"
     )
     assert "not over Q" in report["limitations"][0]
+
+
+def test_infinity_under_all_scalar_signs():
+    from wengold.ellipticff import scalar_multiply
+    assert scalar_multiply(-1, None, 1, 5) is None
+    assert scalar_multiply(-100, None, 1, 5) is None
+    assert scalar_multiply(0, None, 1, 5) is None
+    assert scalar_multiply(7, None, 1, 5) is None

@@ -4,11 +4,14 @@ import pytest
 from wengold.mathdiscover import analyse_sequence, discover_polynomial_patterns
 
 
-def test_discovers_linear_sequence_with_two_held_out_terms():
+def test_discovers_linear_sequence_and_checks_entire_held_out_suffix():
     result = discover_polynomial_patterns([2, 5, 8, 11, 14])
     assert len(result) == 1
     assert result[0].degree == 1
-    assert result[0].validation_predictions == (11, 14)
+    assert result[0].training_terms == 2
+    assert result[0].validation_terms == 3
+    assert result[0].validation_predictions == (8, 11, 14)
+    assert result[0].validation_actuals == (8, 11, 14)
     assert result[0].status == "PATTERN_MATCH_NOT_PROOF"
 
 
@@ -37,3 +40,9 @@ def test_requires_integer_terms():
 def test_requires_enough_terms_for_held_out_validation():
     with pytest.raises(ValueError):
         discover_polynomial_patterns([1, 2])
+
+
+def test_exactly_two_validation_terms_and_first_suffix_mismatch():
+    result = discover_polynomial_patterns([2, 5, 8, 11])
+    assert result[0].validation_predictions == (8, 11)
+    assert discover_polynomial_patterns([2, 5, 9, 11, 14], max_degree=1) == []

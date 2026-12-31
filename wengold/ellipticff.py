@@ -69,7 +69,11 @@ def scalar_multiply(k: int, P: tuple[int, int] | None,
     """Compute k*P with double-and-add; negative scalars are supported."""
     if isinstance(k, bool) or not isinstance(k, int):
         raise TypeError("scalar k must be an integer")
-    if k < 0 and P is not None:
+    # Infinity is the identity for every scalar, including negatives.
+    # Right-shifting a negative Python integer never reaches zero.
+    if P is None:
+        return None
+    if k < 0:
         P = (P[0], (-P[1]) % p)
         k = -k
     result = None

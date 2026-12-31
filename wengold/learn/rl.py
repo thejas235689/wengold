@@ -26,10 +26,11 @@ scored against a greedy baseline, a random policy and a cheapest-first policy.
 from __future__ import annotations
 
 import random
+from statistics import fmean
 from dataclasses import dataclass, field
 
 __all__ = ["Instance", "instance_from_graph", "OrderingEnv", "LinearQ",
-           "evaluate", "greedy_ratio", "cheapest_first", "random_policy"]
+           "evaluate", "evaluate_random", "greedy_ratio", "cheapest_first", "random_policy"]
 
 # features of (state, candidate)
 Q_KEYS = ["settles", "cost", "ratio", "remaining_after", "is_cheapest",
@@ -104,9 +105,11 @@ def instance_from_graph(graph, results, changed: set[str], seed: int = 0,
 class OrderingEnv:
     """Pick a check, pay its cost, settle what it settles."""
 
-    def __init__(self, inst: Instance, penalty: float = 1.0):
+    def __init__(self, inst: Instance, penalty: float = 1.0, *,
+                 rng: random.Random | None = None):
         self.inst = inst
         self.penalty = penalty
+        self.rng = rng
         self.reset()
 
     def reset(self):
@@ -255,15 +258,18 @@ def cheapest_first(env: OrderingEnv, cands: list[int]) -> int:
 
 
 def random_policy(env: OrderingEnv, cands: list[int]) -> int:
-    return random.choice(cands)
+    if env.rng is None:
+        env.rng = random.Random()
+    return env.rng.choice(cands)
 
 
 def evaluate(policy, instances: list[Instance], agent: LinearQ | None = None,
              seed: int = 0) -> dict:
-    """Mean cost and settled fraction, over fresh instances."""
+    """Mean cost and settled fraction, using a local seeded policy RNG."""
     costs, settled = [], []
+    rng = random.Random(seed)
     for inst in instances:
-        env = OrderingEnv(inst)
+        env = OrderingEnv(inst, rng=rng)
         if agent is not None:
             total = _run(env, lambda e, c: agent.act(e, greedy=True))
         else:
@@ -274,3 +280,14 @@ def evaluate(policy, instances: list[Instance], agent: LinearQ | None = None,
     return {"mean_cost": sum(costs) / n,
             "mean_settled": sum(settled) / n,
             "n": len(costs)}
+
+
+def evaluate_random(instances: list[Instance], seed: int = 0, trials: int = 32) -> dict:
+    """Estimate the uniform policy mean using independent, reproducible streams."""
+    if trials < 1:
+        raise ValueError("random baseline needs at least one trial")
+    results = [evaluate(random_policy, instances, seed=seed + i)
+               for i in range(trials)]
+    return {"mean_cost": fmean(row["mean_cost"] for row in results),
+            "mean_settled": fmean(row["mean_settled"] for row in results),
+            "n": len(instances), "trials": trials}

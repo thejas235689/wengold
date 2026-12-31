@@ -14,7 +14,7 @@ package counter4_tests;
     `uvm_component_utils(counter4_test)
 
     virtual counter4_if vif;
-    int checks;
+    int unsigned checks = 0;
 
     function new(string name, uvm_component parent);
       super.new(name, parent);
@@ -46,7 +46,10 @@ package counter4_tests;
 `ifdef INJECT_FAILURE
       check_count(4'd7, "intentional mismatch");
 `else
-      check_count(4'd1, "increment");
+      if ($test$plusargs("COUNTER4_INJECT_FAILURE"))
+        check_count(4'd7, "intentional mismatch");
+      else
+        check_count(4'd1, "increment");
 `endif
       @(negedge vif.clk);
       vif.en = 1'b0;

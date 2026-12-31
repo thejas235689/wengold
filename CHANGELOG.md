@@ -14,6 +14,48 @@ what the tags are for.
 
 ---
 
+## [0.73.0] — 2026-12-17
+
+### Assumptions a learned result rests on
+
+`wengold learn assumptions` lists the unproven premises this repository knows by
+name, and `--assume` attaches one to a run:
+
+```
+$ wengold learn rl examples/soc_verification --assume GRH
+  learn rl: CONDITIONAL (rests on GRH [UNPROVEN])
+  These numbers are conditional on a premise nobody has proved. Quote them with
+  the premise, or not at all.
+```
+
+### Why GRH is carried and not "added"
+
+The Generalized Riemann Hypothesis is **unproven**. It cannot be a fact inside a
+model — but it is legitimately carried as an assumption in algorithmic number
+theory, where runtime bounds are proved conditionally on it. That is what this
+records: the condition, made mechanical.
+
+Three constraints, in code rather than in prose:
+
+- **An assumption is `UNPROVEN` or `REFUTED`. There is no `PROVED`.**
+  `Assumption.__post_init__` raises on anything else, because an assumption that
+  could be marked proved would stop being one and everything resting on it would
+  silently upgrade from conditional to unconditional.
+- **A result citing one is `CONDITIONAL`, never `VALID`.** Collapsing those two is
+  how a conditional theorem gets quoted as an unconditional one.
+- **Refuting the premise invalidates the result immediately**, and the status is
+  *derived* rather than stored, so it cannot go stale.
+
+This is the RTL kernel's invalidation rule applied to premises: when a thing a
+result rests on falls, the result does not become "probably still fine".
+
+`RH` and `P_NE_NP` are in the table for the same reason. An assumption not in the
+table cannot be cited at all — nothing would check it.
+
+**1249 tests passing** in the non-GUI subset; 13 new.
+
+---
+
 ## [0.72.0] — 2026-12-09
 
 ### `--falsify` — the other half of conjecture generation

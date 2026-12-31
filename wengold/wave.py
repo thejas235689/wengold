@@ -16,10 +16,14 @@ export can map simulation ticks without guessing the simulator timescale.
 from __future__ import annotations
 
 import re
+import shutil
+import subprocess
+import tempfile
+from threading import Event, Timer
 from decimal import Decimal
 from pathlib import Path
 
-__all__ = ["from_trace", "parse_vcd", "from_vcd", "from_formal"]
+__all__ = ["from_trace", "parse_vcd", "from_vcd", "from_fst", "from_formal"]
 
 _TIME_UNITS_NS = {
     "s": Decimal("1000000000"),
@@ -181,6 +185,63 @@ def parse_vcd(text: str, limit: int = 4000) -> dict:
 
 def from_vcd(path: str | Path) -> dict:
     return parse_vcd(Path(path).read_text(errors="replace"))
+
+
+_FST_TIMEOUT = 30
+_FST_MAX_VCD_BYTES = 16 * 1024 * 1024
+_FST_CHUNK = 64 * 1024
+
+
+def from_fst(path: str | Path) -> dict:
+    '''Read FST with optional GTKWave fst2vcd; never treat binary data as VCD.'''
+    converter = shutil.which("fst2vcd")
+    if not converter:
+        raise ValueError("FST decoding requires GTKWave's fst2vcd on PATH")
+    input_path = Path(path).resolve()
+    if not input_path.is_file():
+        raise ValueError(f"not a regular waveform file: {path}")
+    # Limit decoded bytes as they arrive, rather than waiting for a potentially
+    # large compressed file to expand to disk or fit in a captured subprocess.
+    with tempfile.TemporaryFile(mode="w+b") as decoded, subprocess.Popen(
+        [converter, "-f", str(input_path)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    ) as process:
+        timed_out = Event()
+
+        def stop_on_timeout():
+            if process.poll() is None:
+                timed_out.set()
+                process.kill()
+
+        timer = Timer(_FST_TIMEOUT, stop_on_timeout)
+        timer.daemon = True
+        timer.start()
+        try:
+            size = 0
+            assert process.stdout is not None
+            while chunk := process.stdout.read(_FST_CHUNK):
+                size += len(chunk)
+                if size > _FST_MAX_VCD_BYTES:
+                    raise ValueError("FST conversion exceeds the 16 MiB decoded VCD limit")
+                decoded.write(chunk)
+            status = process.wait()
+        finally:
+            timer.cancel()
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+            timer.join()
+        if timed_out.is_set():
+            raise ValueError(f"fst2vcd timed out after {_FST_TIMEOUT} seconds")
+        if status != 0:
+            raise ValueError(f"fst2vcd could not decode the FST (exit {status})")
+        decoded.seek(0)
+        waveform = parse_vcd(decoded.read().decode("utf-8", errors="replace"))
+    if not waveform["signals"] or not waveform["cycles"]:
+        raise ValueError("fst2vcd produced no usable waveform samples")
+    waveform["source"] = "fst"
+    return waveform
 
 
 # ---- from a formal run -----------------------------------------------------

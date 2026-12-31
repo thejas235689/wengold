@@ -33,3 +33,45 @@ def test_pair_budget_is_enforced():
         groebner_basis(
             [{(2, 0): 1, (0, 1): 1}, {(1, 1): 1, (0, 0): 1}],
             ["x", "y"], 7, max_pairs=0)
+
+
+def test_deterministic_small_ideals_cross_check_against_sympy():
+    sp = pytest.importorskip("sympy")
+    import random
+    rng = random.Random(2026)
+    x, y = sp.symbols("x y")
+    for seed in range(40):
+        p = [3, 5, 7, 11][seed % 4]
+        generators = []
+        for _ in range(2 + rng.randrange(2)):
+            poly = {}
+            for _ in range(1 + rng.randrange(4)):
+                poly[(rng.randrange(3), rng.randrange(3))] = rng.randrange(1, p)
+            generators.append(poly)
+        result = groebner_basis(generators, ["x", "y"], p)
+        expressions = [sum(c * x**a * y**b for (a, b), c in g.items()) for g in generators]
+        oracle = sp.groebner(expressions, x, y, modulus=p, order="lex")
+        expected = {tuple((tuple(m), int(c) % p) for m, c in f.terms()) for f in oracle.polys}
+        actual = set()
+        for poly in result["basis"]:
+            inv = pow(poly[0]["coefficient"], -1, p)
+            actual.add(tuple((tuple(t["exponents"]), t["coefficient"] * inv % p) for t in poly))
+        assert actual == expected, (seed, p, generators)
+
+
+def test_cli_rejects_duplicate_sparse_exponents(tmp_path, capsys):
+    import json
+    from wengold.cli import main
+    path = tmp_path / "ideal.json"
+    path.write_text(json.dumps([[{"exponents": [1], "coefficient": 1},
+                                 {"exponents": [1], "coefficient": 2}]]))
+    assert main(["groebner", str(path), "--variables", "x", "--modulus", "5"]) == 2
+    assert "duplicate exponent" in capsys.readouterr().out
+
+
+def test_modulus_and_reduction_steps_are_bounded(monkeypatch):
+    with pytest.raises(ValueError, match="safety cap"):
+        groebner_basis([{(1,): 1}], ["x"], 1_000_003)
+    monkeypatch.setattr("wengold.groebner.MAX_REDUCTION_STEPS", 3)
+    with pytest.raises(ValueError, match="reduction step limit"):
+        groebner_basis([{(1,): 1, (0,): 1}, {(100,): 1}], ["x"], 5)

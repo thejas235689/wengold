@@ -45,12 +45,15 @@ def _strip_lean_comments_and_strings(source: str) -> str:
         if source.startswith("--", i):
             end = source.find("\n", i)
             i = len(source) if end < 0 else end + 1
+            out.append(" ")
         elif source.startswith("/-", i):
             depth = 1
             i += 2
+            out.append(" ")
         elif source[i] == '"':
             in_string = True
             i += 1
+            out.append(" ")
         else:
             out.append(source[i])
             i += 1
@@ -111,13 +114,16 @@ def check_lean_file(path: str | Path, *, project_root: str | Path | None = None,
             timeout=timeout, check=False,
         )
     except subprocess.TimeoutExpired as exc:
+        # TimeoutExpired can hold bytes even when run(text=True) was used.
+        def as_text(value):
+            return value.decode("utf-8", errors="replace") if isinstance(value, bytes) else (value or "")
         return {
             "status": "LEAN_TIMEOUT",
             "accepted": False,
             "has_sorry": has_sorry,
             "command": command,
-            "stdout": exc.stdout or "",
-            "stderr": exc.stderr or f"Lean check exceeded {timeout} seconds.",
+            "stdout": as_text(exc.stdout),
+            "stderr": as_text(exc.stderr) or f"Lean check exceeded {timeout} seconds.",
         }
 
     accepted = completed.returncode == 0
