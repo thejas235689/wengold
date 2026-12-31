@@ -15,8 +15,8 @@ pytest.importorskip("PyQt6")
 
 
 @pytest.fixture
-def qa_window(tmp_path):
-    from PyQt6 import QtWidgets
+def qa_window(tmp_path, desktop_qapplication):
+    from PyQt6 import QtCore
     from wengold.desktop import build_state
     from wengold.native import build_window
 
@@ -28,7 +28,7 @@ def qa_window(tmp_path):
     (tmp_path / "rtl" / "counter.sv").write_text(
         "module counter(input logic clk, output logic q); assign q=clk; endmodule\n")
     (tmp_path / "scripts" / "regression.py").write_text("print('real script')\n")
-    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    app = desktop_qapplication
     window = build_window(build_state(str(tmp_path)))
     window.show()
     app.processEvents()
@@ -49,6 +49,9 @@ def qa_window(tmp_path):
                 pass
     window.workspace.jobs.shutdown()
     window.close()
+    window.deleteLater()
+    app.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
+    app.processEvents()
 
 
 def _await(app, check, timeout=8.0):
@@ -145,6 +148,8 @@ def test_clicked_intake_ai_plan_uvm_and_coverage(qa_window, monkeypatch):
     assert out["coverage_percent"] == 50.0
     assert not out["target_reached"]
     assert out["uncovered"] == ["overflow"]
+    assert not panel.pipelineState["busy"]
+    assert panel.pipelineState["thread"] is None
 
 
 def test_active_llm_job_prevents_closing_and_project_switch(qa_window, monkeypatch):

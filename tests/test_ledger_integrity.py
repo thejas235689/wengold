@@ -37,6 +37,8 @@ def test_modified_artifact_is_detected(tmp_path):
     (tmp_path / "run.log").write_text("edited after run\n", encoding="utf-8")
     report = verify_envelope(tmp_path, envelope)
     assert report["ok"] is False
+    assert report["execution_outcome"] == "passed"  # retain the recorded claim
+    assert report["execution_succeeded"] is False  # cannot trust altered evidence
     assert any("digest mismatch" in issue for issue in report["issues"])
 
 
@@ -108,3 +110,29 @@ def test_pass_requires_zero_exit_code(tmp_path):
     with pytest.raises(ValueError, match="requires exit_code 0"):
         create_envelope(tmp_path, run_id="r", tool="sim", command=["sim"],
                         outcome="passed", exit_code=1, artifacts=["run.log"])
+
+
+@pytest.mark.parametrize("field", ["run_id", "tool", "command", "exit_code"])
+def test_missing_run_metadata_is_invalid(tmp_path, field):
+    envelope = _envelope(tmp_path)
+    envelope["run"].pop(field)
+    report = verify_envelope(tmp_path, envelope)
+    assert not report["ok"]
+    assert report["checked"] == 0
+
+
+@pytest.mark.parametrize("field,value", [
+    ("outcome", []), ("command", [1]), ("run_id", " "),
+    ("exit_code", False), ("seed", True), ("tool_version", 1),
+])
+def test_malformed_run_metadata_is_invalid(tmp_path, field, value):
+    envelope = _envelope(tmp_path)
+    envelope["run"][field] = value
+    assert not verify_envelope(tmp_path, envelope)["ok"]
+
+
+def test_create_rejects_bad_optional_provenance(tmp_path):
+    (tmp_path / "plan").write_text("draft")
+    with pytest.raises(ValueError, match="source_revision"):
+        create_envelope(tmp_path, run_id="r", tool="sim", command=[],
+                        outcome="not_run", artifacts=["plan"], source_revision=17)

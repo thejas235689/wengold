@@ -40,6 +40,42 @@ def _project_file(root: Path, relative: Any) -> tuple[str, Path]:
     return candidate.relative_to(root_real).as_posix(), candidate
 
 
+def _run_metadata_error(run: Any) -> str | None:
+    """Validate the execution metadata identically at creation and verification."""
+    if not isinstance(run, dict):
+        return "missing or malformed run metadata"
+    for field in ("run_id", "tool"):
+        if not isinstance(run.get(field), str) or not run[field].strip():
+            return f"{field} is required"
+    command = run.get("command")
+    if not isinstance(command, list) or not all(isinstance(x, str) for x in command):
+        return "command must be a list of strings"
+    outcome = run.get("outcome")
+    if not isinstance(outcome, str) or outcome not in OUTCOMES:
+        return "missing or invalid run outcome"
+    if "exit_code" not in run:
+        return "run exit_code must be explicitly recorded (integer or null)"
+    exit_code = run["exit_code"]
+    if exit_code is not None and type(exit_code) is not int:
+        return "exit_code must be an integer or null"
+    if outcome == "not_run" and exit_code is not None:
+        return "NOT_RUN evidence cannot have an exit_code"
+    if outcome == "passed" and exit_code != 0:
+        return "passed outcome requires exit_code 0"
+    if outcome == "failed" and (exit_code is None or exit_code == 0):
+        return "failed outcome requires a nonzero exit_code"
+    if outcome == "tool_missing" and exit_code is not None:
+        return "tool_missing outcome cannot have an exit_code"
+    seed = run.get("seed")
+    if seed is not None and type(seed) is not int:
+        return "seed must be an integer or null"
+    for field in ("tool_version", "source_revision", "environment_fingerprint"):
+        value = run.get(field)
+        if value is not None and not isinstance(value, str):
+            return f"{field} must be a string or null"
+    return None
+
+
 def create_envelope(
     project_root: str | Path,
     *,
@@ -58,28 +94,16 @@ def create_envelope(
 
     Callers must supply the observed outcome; this function never executes a tool.
     """
-    if not isinstance(run_id, str) or not run_id.strip():
-        raise ValueError("run_id is required")
-    if not isinstance(tool, str) or not tool.strip():
-        raise ValueError("tool is required")
-    if not isinstance(command, list) or not all(isinstance(x, str) for x in command):
-        raise ValueError("command must be a list of strings")
-    if outcome not in OUTCOMES:
-        raise ValueError(f"unsupported execution outcome: {outcome}")
-    if outcome == "not_run" and exit_code is not None:
-        raise ValueError("NOT_RUN evidence cannot have an exit_code")
-    if outcome in {"passed", "failed"} and exit_code is None:
-        raise ValueError(f"{outcome} outcome requires an observed exit_code")
-    if outcome == "passed" and exit_code != 0:
-        raise ValueError("passed outcome requires exit_code 0")
-    if outcome == "failed" and exit_code == 0:
-        raise ValueError("failed outcome requires a nonzero exit_code")
-    if outcome in {"not_run", "tool_missing"} and exit_code is not None:
-        raise ValueError(f"{outcome} outcome cannot have an exit_code")
-    if exit_code is not None and type(exit_code) is not int:
-        raise ValueError("exit_code must be an integer or null")
-    if seed is not None and type(seed) is not int:
-        raise ValueError("seed must be an integer or null")
+    run = {
+        "run_id": run_id, "tool": tool, "tool_version": tool_version,
+        "command": command, "outcome": outcome, "exit_code": exit_code,
+        "seed": seed, "source_revision": source_revision,
+        "environment_fingerprint": environment_fingerprint,
+    }
+    error = _run_metadata_error(run)
+    if error:
+        raise ValueError(error)
+    run["command"] = list(command)
 
     root = Path(project_root).resolve(strict=True)
     if not root.is_dir():
@@ -99,17 +123,7 @@ def create_envelope(
 
     return {
         "schema_version": SCHEMA_VERSION,
-        "run": {
-            "run_id": run_id,
-            "tool": tool,
-            "tool_version": tool_version,
-            "command": list(command),
-            "outcome": outcome,
-            "exit_code": exit_code,
-            "seed": seed,
-            "source_revision": source_revision,
-            "environment_fingerprint": environment_fingerprint,
-        },
+        "run": run,
         "artifacts": entries,
     }
 
@@ -120,17 +134,9 @@ def verify_envelope(project_root: str | Path, envelope: dict[str, Any]) -> dict[
     if not isinstance(envelope, dict) or envelope.get("schema_version") != SCHEMA_VERSION:
         return {"ok": False, "issues": ["unsupported or malformed evidence envelope"], "checked": 0}
     run = envelope.get("run")
-    if not isinstance(run, dict) or run.get("outcome") not in OUTCOMES:
-        return {"ok": False, "issues": ["missing or invalid run outcome"], "checked": 0}
-    outcome, exit_code = run["outcome"], run.get("exit_code")
-    if exit_code is not None and type(exit_code) is not int:
-        return {"ok": False, "issues": ["run exit_code must be an integer or null"], "checked": 0}
-    if outcome == "passed" and exit_code != 0:
-        return {"ok": False, "issues": ["passed outcome requires exit_code 0"], "checked": 0}
-    if outcome == "failed" and (exit_code is None or exit_code == 0):
-        return {"ok": False, "issues": ["failed outcome requires a nonzero exit_code"], "checked": 0}
-    if outcome in {"not_run", "tool_missing"} and exit_code is not None:
-        return {"ok": False, "issues": [f"{outcome} outcome cannot have an exit_code"], "checked": 0}
+    error = _run_metadata_error(run)
+    if error:
+        return {"ok": False, "issues": [error], "checked": 0}
     artifacts = envelope.get("artifacts")
     if not isinstance(artifacts, list) or not artifacts:
         return {"ok": False, "issues": ["artifacts must be a non-empty array"], "checked": 0}
@@ -150,19 +156,24 @@ def verify_envelope(project_root: str | Path, envelope: dict[str, Any]) -> dict[
             continue
         try:
             rel, path = _project_file(root, relative)
-        except (OSError, ValueError) as exc:
+        except (OSError, RuntimeError, ValueError) as exc:
             issues.append(f"{label}: {exc}")
             continue
         if rel in seen:
             issues.append(f"{label}: duplicate artifact path: {rel}")
             continue
         seen.add(rel)
+        try:
+            actual = sha256_file(path)
+            actual_size = path.stat().st_size
+        except OSError as exc:
+            issues.append(f"{label}: unable to read artifact: {exc}")
+            continue
         checked += 1
-        actual = sha256_file(path)
         if actual != digest:
             issues.append(f"{label}: digest mismatch for {rel}")
         size = entry.get("size_bytes")
-        if type(size) is not int or size != path.stat().st_size:
+        if type(size) is not int or size != actual_size:
             issues.append(f"{label}: size mismatch for {rel}")
 
     return {
@@ -170,8 +181,9 @@ def verify_envelope(project_root: str | Path, envelope: dict[str, Any]) -> dict[
         "issues": issues,
         "checked": checked,
         "execution_outcome": run["outcome"],
-        "execution_succeeded": run["outcome"] == "passed",
-        "note": "Integrity verification does not establish technical correctness or claim acceptance.",
+        "execution_succeeded": not issues and run["outcome"] == "passed",
+        "note": ("Outcome is the recorded declaration, not an execution attestation. "
+                 "Integrity verification does not establish technical correctness or claim acceptance."),
     }
 
 
