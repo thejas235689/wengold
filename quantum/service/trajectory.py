@@ -10,7 +10,7 @@ from random import Random
 from types import MappingProxyType
 from typing import Mapping
 
-from quantum.core.circuit_ir import Circuit, Operation, validate_circuit
+from quantum.core.circuit_ir import Circuit, NOISE_CHANNELS, Operation, validate_circuit
 from quantum.service.debugger import QuantumDebugError
 
 ENGINE = "WENGOLD ideal trajectory v1"
@@ -170,6 +170,8 @@ def build_shot_trajectory(circuit: Circuit, *, seed: int = 7, shot: int = 1) -> 
     # executable IR, including stable operation identifiers and ordering.
     records = []
     for op in circuit.operations:
+        if op.gate.upper() in NOISE_CHANNELS:
+            raise QuantumDebugError(f"{op.gate.upper()} at {op.id!r} is not supported by ideal replay")
         if op.gate.upper() == "DELAY":
             raise QuantumDebugError(f"DELAY at {op.id!r} has no ideal timing model")
         for parameter in op.params:

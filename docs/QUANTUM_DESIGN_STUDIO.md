@@ -30,8 +30,8 @@ QT_QPA_PLATFORM=offscreen wengold-quantum example.qasm --screenshot studio.png
 ```
 
 Current limits: QuEST is CPU-only, lacks reset and nonterminal measurements,
-and does not expose a density-matrix result. This editor does not yet provide
-general noise channels, GPU/MPI or hardware provider execution. The OpenQASM interface is deliberately a
+and does not expose a density-matrix result or explicit noise channels. GPU/MPI,
+hardware providers and calibrated device-wide noise are not implemented. The OpenQASM interface is deliberately a
 subset, not a full OpenQASM compiler.
 
 ## Replay a measured shot
@@ -68,3 +68,75 @@ circuit = Circuit("bell", 2, (
 trace = build_shot_trajectory(circuit, seed=19, shot=5)
 print(trace.replay_key, trace.snapshot(trace.num_steps).classical_display)
 ```
+
+
+## Explicit local noise channels
+
+Select a channel, set **Probability p** in [0, 1], and drag **Drag noise onto
+wire** to insert the operation at a specific circuit position. These are
+single-qubit channels, not gate-error rates automatically applied to every gate.
+
+| Operation | Semantics |
+|---|---|
+| BIT_FLIP | Apply X with probability p, otherwise identity |
+| PHASE_FLIP | Apply Z with probability p, otherwise identity |
+| DEPOLARIZING | Apply X, Y or Z with probability p/3 each, identity with 1-p (p=3/4 is fully depolarizing) |
+| AMPLITUDE_DAMPING | Apply energy relaxation, excited-state population decays by fraction p, coherence scales by sqrt(1-p) |
+| PHASE_DAMPING | Preserve populations while coherence scales by sqrt(1-p) |
+
+Qiskit Aer and Cirq execute explicit noise with their density-matrix
+simulators. Unmeasured results report exact ensemble probabilities (not a
+one-shot statevector) and export density-matrix complex pairs through 8
+qubits; density computation is limited to 10 qubits. Measured circuits
+return sampled classical counts in the canonical classical order; no final
+density/statevector is implied. Both support nonterminal measurements around
+noise operations. To bound desktop work, explicit-noise cases also reject a
+conservative estimate above 100,000,000 density entries × operations ×
+repetitions (shots for measured circuits, one for exact ensembles).
+JSON persistence retains channel identity and parameter. OpenQASM export,
+QuEST CPU, pure-state debug tracing and ideal replay reject these operations
+rather than omitting noise. These are explicit idealized channels, not
+device calibration, correlated/crosstalk noise or noisy-shot trajectory replay.
+
+```python
+from quantum.core.circuit_ir import Circuit, Operation
+from quantum.service.simulation import run_circuit
+from quantum.verification.differential import compare_density_result
+circuit = Circuit("relax", 1, (
+    Operation("prepare", "X", (0,)),
+    Operation("relax", "AMPLITUDE_DAMPING", (0,), params=(0.3,)),
+))
+result = run_circuit(circuit, "qiskit")
+comparison = compare_density_result(result, [[0.3, 0], [0, 0.7]])
+assert comparison.matches
+```
+
+The differential verifier checks physicality, canonical probabilities,
+matrix elements, and trace distance against an independent expected density.
+Provider tests use analytic Bloch-vector transformations, asymmetric
+spectator qubits, entangled relaxation, and independent sampled-distribution
+checks.
+
+
+## Cancel a local simulator or replay job
+
+Click **Cancel quantum job** while a simulation, provider debug trace, or
+ideal shot replay is active. Quantum Studio executes these jobs in a dedicated
+local Python process, not an interruptible Python/Qt thread. Cancelling
+terminates that process (including its native in-process simulation threads);
+the workspace remains locked until the process has actually exited. The
+cancelled result is discarded even if the child already wrote a response but
+the UI has not yet accepted it. No partial trace is published and no new
+simulation result replaces the previous visualization on cancellation. The
+status explicitly reports cancellation; a new job can then be started.
+
+The close and project-switch guards remain active during process shutdown.
+The process exchanges bounded, versioned JSON in a private temporary
+directory (2 MiB request, 128 MiB response); response files are atomically
+published and cleaned when the child is reaped. Crash, malformed/oversized
+response, failed launch and backend errors are failures, never success or
+cancellation. Rendering or decoding an already accepted result is not a
+cancellable job. This feature applies only to the local Qiskit Aer, Cirq and
+QuEST CPU adapters and ideal replay; it is not a remote provider/hardware
+cancellation protocol and does not promise termination of future independently
+spawned backend processes.

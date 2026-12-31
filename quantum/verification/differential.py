@@ -74,3 +74,63 @@ def compare_measured_result(
     if result.probabilities.keys() - result.counts.keys() - expected.keys():
         raise ValueError("backend probabilities use invalid classical outcome labels")
     return comparison
+
+
+@dataclass(frozen=True)
+class DensityComparison:
+    matches: bool
+    trace_distance: float
+    max_entry_error: float
+    max_probability_error: float
+
+
+def compare_density_result(
+    result: SimulationResult, expected: Sequence[Sequence[complex]], *, atol: float = 1e-8,
+) -> DensityComparison:
+    """Compare a bounded exact ensemble with an independent density matrix.
+
+    Reject malformed/nonphysical matrices and inconsistent basis probabilities
+    rather than treating a sampled trajectory as the ensemble. Trace distance
+    is half the trace norm of the difference between the two physical states.
+    """
+    import numpy as np
+
+    if not math.isfinite(atol) or not 0 < atol < 1:
+        raise ValueError("atol must be finite and between zero and one")
+
+    def physical(matrix, label):
+        if not np.all(np.isfinite(matrix)):
+            raise ValueError(f"{label} density must contain finite entries")
+        if (not np.allclose(matrix, matrix.conj().T, rtol=0, atol=atol)
+                or not np.isclose(np.trace(matrix), 1, rtol=0, atol=atol)
+                or np.linalg.eigvalsh((matrix + matrix.conj().T) / 2).min() < -atol):
+            raise ValueError(f"{label} density must be Hermitian, trace-one and positive semidefinite")
+
+    reference = np.asarray(expected, dtype=np.complex128)
+    if (reference.ndim != 2 or reference.shape[0] != reference.shape[1]
+            or not 2 <= reference.shape[0] <= 256
+            or reference.shape[0] & (reference.shape[0] - 1)):
+        raise ValueError("expected density must be a square 2^n matrix for 1..8 qubits")
+    physical(reference, "expected")
+    n = reference.shape[0]
+    if (result.status != "COMPLETED" or result.density_matrix is None
+            or result.statevector is not None or result.shots is not None or result.counts):
+        raise ValueError("completed exact density-only result required")
+    entries = np.asarray(result.density_matrix)
+    if entries.shape != (n, n, 2) or entries.dtype.kind not in "iuf":
+        raise ValueError("density must encode [row][column][real, imaginary] pairs")
+    observed = entries[:, :, 0].astype(float) + 1j * entries[:, :, 1].astype(float)
+    physical(observed, "backend")
+    width = int(n).bit_length() - 1
+    probabilities = {format(i, f"0{width}b"): float(p)
+                     for i, p in enumerate(np.diag(observed).real)}
+    if not result.probabilities or result.probabilities.keys() - probabilities.keys():
+        raise ValueError("backend probabilities use invalid canonical basis labels")
+    _check_probabilities(result.probabilities, atol)
+    probability_error = max(abs(p - result.probabilities.get(key, 0))
+                            for key, p in probabilities.items())
+    delta = observed - reference
+    trace_distance = float(np.abs(np.linalg.eigvalsh((delta + delta.conj().T) / 2)).sum() / 2)
+    entry_error = float(np.abs(delta).max())
+    return DensityComparison(trace_distance <= atol and probability_error <= atol,
+                             trace_distance, entry_error, probability_error)

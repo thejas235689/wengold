@@ -7,7 +7,7 @@ import uuid
 from copy import deepcopy
 from math import isfinite, pi
 
-from quantum.core.circuit_ir import Circuit, Operation, validate_circuit
+from quantum.core.circuit_ir import Circuit, NOISE_CHANNELS, Operation, validate_circuit
 from quantum.core.openqasm3 import export_openqasm3, import_openqasm3
 
 
@@ -15,6 +15,8 @@ _MAX_EDITOR_QUBITS = 20
 _MAX_EDITOR_OPERATIONS = 512
 _MAX_DOCUMENT_BYTES = 2 * 1024 * 1024
 _ROTATIONS = {"RX", "RY", "RZ", "RXX", "RYY", "RZZ"}
+_NOISE_LABELS = {"BIT_FLIP": "BF", "PHASE_FLIP": "PF", "DEPOLARIZING": "DP",
+                 "AMPLITUDE_DAMPING": "AD", "PHASE_DAMPING": "PD"}
 
 
 def _read_project(path):
@@ -37,12 +39,16 @@ def _read_project(path):
 def build_editor(QtWidgets):
     from PyQt6 import QtCore, QtGui
     from quantum.service.trajectory import MAX_SEED, MAX_SHOT, ShotTrajectory
+    from quantum.service.job_worker import make_request
+    from quantum.ui.process_job import ProcessJob
 
     gate_arity = {
         "H": 1, "X": 1, "Y": 1, "Z": 1, "S": 1, "SDG": 1, "T": 1, "TDG": 1,
         "RX": 1, "RY": 1, "RZ": 1, "CNOT": 2, "CZ": 2,
         "SWAP": 2, "CCX": 3, "CSWAP": 3, "MEASURE": 1,
     }
+
+    gate_arity.update({gate: 1 for gate in NOISE_CHANNELS})
 
     class GateButton(QtWidgets.QPushButton):
         def __init__(self, gate, parent=None):
@@ -79,6 +85,7 @@ def build_editor(QtWidgets):
             self.circuit_id = "quantum-editor"
             self.circuit_metadata = {}
             self.angle = pi / 2
+            self.noise_probability = 0.1
             self.on_edit = lambda: None
             self.debug_operation_id = None
             self.setMinimumSize(650, 320)
@@ -132,7 +139,8 @@ def build_editor(QtWidgets):
             self.on_edit()
             self.operations.append({
                 "id": uuid.uuid4().hex, "gate": gate, "qubits": qubits,
-                "column": column, "params": (self.angle,) if gate in _ROTATIONS else (),
+                "column": column, "params": ((self.angle,) if gate in _ROTATIONS else
+                           (self.noise_probability,) if gate in NOISE_CHANNELS else ()),
             })
             if gate == "MEASURE":
                 self.num_clbits = max(self.num_clbits, anchor + 1)
@@ -188,7 +196,7 @@ def build_editor(QtWidgets):
                 else:
                     params = item.get("params", ())
                     if any(not isfinite(value) for value in params):
-                        raise ValueError("rotation angle must be finite")
+                        raise ValueError("operation parameter must be finite")
                     op = Operation(item["id"], gate, targets=(qubits[0],), params=params)
                 operations.append(op)
             circuit = Circuit(self.circuit_id, self.num_qubits, tuple(operations),
@@ -235,8 +243,15 @@ def build_editor(QtWidgets):
                         self.scene.addLine(x - 8, y + 8, x + 8, y - 8)
                 else:
                     rect_y = ys[0] - 19
-                    self.scene.addRect(x - 24, rect_y, 48, 38)
-                    self.scene.addText(gate).setPos(x - 18, rect_y + 6)
+                    box = self.scene.addRect(x - 24, rect_y, 48, 38)
+                    label = self.scene.addText(_NOISE_LABELS.get(gate, gate))
+                    label.setPos(x - 18, rect_y + 6)
+                    if gate in NOISE_CHANNELS:
+                        params = item["op"].params if "op" in item else item["params"]
+                        tip = f"{gate} · p = {params[0]:.6g}"
+                        box.setToolTip(tip)
+                        label.setToolTip(tip)
+                        box.setBrush(QtGui.QBrush(QtGui.QColor("#fde68a")))
                 if item["id"] == self.debug_operation_id:
                     top, bottom = min(ys) - 26, max(ys) + 26
                     highlight = self.scene.addRect(
@@ -245,49 +260,6 @@ def build_editor(QtWidgets):
                         QtGui.QBrush(QtCore.Qt.BrushStyle.NoBrush),
                     )
                     highlight.setZValue(5)
-
-    class SimulationWorker(QtCore.QThread):
-        result_ready = QtCore.pyqtSignal(object)
-        failed = QtCore.pyqtSignal(str)
-
-        def __init__(self, backend_name, circuit, shots, seed):
-            super().__init__()
-            self.backend_name, self.circuit = backend_name, circuit
-            self.shots, self.seed = shots, seed
-
-        def run(self):
-            try:
-                from quantum.backends.registry import create_backend
-                backend = create_backend(self.backend_name)
-                self.result_ready.emit(backend.run(
-                    self.circuit, shots=self.shots, seed=self.seed
-                ))
-            except Exception as exc:
-                self.failed.emit(str(exc))
-
-    class DebugWorker(QtCore.QThread):
-        trace_ready = QtCore.pyqtSignal(object)
-        failed = QtCore.pyqtSignal(str)
-
-        def __init__(self, backend_name, circuit, *, shot=None, seed=7):
-            super().__init__()
-            self.backend_name, self.circuit = backend_name, circuit
-            self.shot, self.seed = shot, seed
-
-        def run(self):
-            try:
-                if self.shot is not None:
-                    from quantum.service.trajectory import build_shot_trajectory
-                    self.trace_ready.emit(build_shot_trajectory(
-                        self.circuit, seed=self.seed, shot=self.shot
-                    ))
-                    return
-                from quantum.backends.registry import create_backend
-                from quantum.service.debugger import build_debug_trace
-                backend = create_backend(self.backend_name)
-                self.trace_ready.emit(build_debug_trace(self.circuit, backend))
-            except Exception as exc:
-                self.failed.emit(str(exc))
 
     root = QtWidgets.QWidget()
     outer = QtWidgets.QVBoxLayout(root)
@@ -300,6 +272,9 @@ def build_editor(QtWidgets):
     shots_input.setValue(1024)
     run_button = QtWidgets.QPushButton("Run simulation")
     debug_button = QtWidgets.QPushButton("Build debug trace")
+    cancel_button = QtWidgets.QPushButton("Cancel quantum job")
+    cancel_button.setEnabled(False)
+    cancel_button.setToolTip("Stop the isolated local simulator or replay process.")
     status_label = QtWidgets.QLabel("Ready — drag gates onto the circuit wires.")
     controls.addWidget(QtWidgets.QLabel("Backend"))
     controls.addWidget(backend_combo)
@@ -307,6 +282,7 @@ def build_editor(QtWidgets):
     controls.addWidget(shots_input)
     controls.addWidget(run_button)
     controls.addWidget(debug_button)
+    controls.addWidget(cancel_button)
     outer.addLayout(controls)
     file_controls = QtWidgets.QHBoxLayout()
     open_button = QtWidgets.QPushButton("Open circuit…")
@@ -328,14 +304,38 @@ def build_editor(QtWidgets):
         file_controls.addWidget(widget)
     outer.addLayout(file_controls)
 
+    noise_controls = QtWidgets.QHBoxLayout()
+    noise_combo = QtWidgets.QComboBox()
+    for gate in sorted(NOISE_CHANNELS):
+        noise_combo.addItem(gate.replace("_", " ").title(), gate)
+    noise_input = QtWidgets.QDoubleSpinBox()
+    noise_input.setRange(0.0, 1.0)
+    noise_input.setDecimals(6)
+    noise_input.setSingleStep(0.01)
+    noise_input.setValue(0.1)
+    noise_button = GateButton(noise_combo.currentData())
+    noise_button.setText("Drag noise onto wire")
+    noise_button.setToolTip("Insert an explicit channel at the chosen operation position.")
+    noise_combo.currentIndexChanged.connect(
+        lambda _: setattr(noise_button, "gate", noise_combo.currentData()))
+    noise_controls.addWidget(QtWidgets.QLabel("Explicit noise (Qiskit / Cirq)"))
+    noise_controls.addWidget(noise_combo)
+    noise_controls.addWidget(QtWidgets.QLabel("Probability p"))
+    noise_controls.addWidget(noise_input)
+    noise_controls.addWidget(noise_button)
+    noise_controls.addStretch()
+    outer.addLayout(noise_controls)
+
     content = QtWidgets.QHBoxLayout()
     palette = QtWidgets.QVBoxLayout()
     palette.addWidget(QtWidgets.QLabel("GATE LIBRARY"))
     for gate in gate_arity:
-        palette.addWidget(GateButton(gate))
+        if gate not in NOISE_CHANNELS:
+            palette.addWidget(GateButton(gate))
     palette.addStretch(1)
     canvas = CircuitCanvas()
     angle_input.valueChanged.connect(lambda value: setattr(canvas, "angle", value))
+    noise_input.valueChanged.connect(lambda value: setattr(canvas, "noise_probability", value))
     content.addLayout(palette)
 
     tabs = QtWidgets.QTabWidget()
@@ -506,8 +506,16 @@ def build_editor(QtWidgets):
     export_button.clicked.connect(lambda: choose_file(save=True, qasm=True))
 
     def finish_job(worker):
+        if worker not in root._workers:
+            return
         root._workers.remove(worker)
+        cancel_button.setEnabled(False)
+        backend_combo.setEnabled(True)
+        shots_input.setEnabled(True)
         run_button.setEnabled(True)
+        noise_combo.setEnabled(True)
+        noise_input.setEnabled(True)
+        noise_button.setEnabled(True)
         debug_button.setEnabled(True)
         replay_button.setEnabled(True)
         seed_input.setEnabled(True)
@@ -519,6 +527,12 @@ def build_editor(QtWidgets):
         worker.deleteLater()
 
     def protect_circuit():
+        cancel_button.setEnabled(True)
+        backend_combo.setEnabled(False)
+        shots_input.setEnabled(False)
+        noise_combo.setEnabled(False)
+        noise_input.setEnabled(False)
+        noise_button.setEnabled(False)
         replay_button.setEnabled(False)
         seed_input.setEnabled(False)
         shot_input.setEnabled(False)
@@ -527,6 +541,14 @@ def build_editor(QtWidgets):
         canvas.setAcceptDrops(False)
         undo_button.setEnabled(False)
         redo_button.setEnabled(False)
+
+    def cancel_active_job():
+        if (not root._workers or not cancel_button.isEnabled()
+                or not root._workers[0].can_cancel()):
+            return
+        cancel_button.setEnabled(False)
+        status_label.setText("Cancelling local quantum job…")
+        root._workers[0].cancel()
 
     def show_debug_step(step):
         trace = root.debug_trace
@@ -594,10 +616,11 @@ def build_editor(QtWidgets):
             else f"Building gate-by-gate trace on {backend_combo.currentText()}…"
         )
         protect_circuit()
-        worker = DebugWorker(
-            backend_combo.currentData(), circuit,
-            shot=shot_input.value() if replay else None, seed=seed_input.value()
-        )
+        worker = ProcessJob(make_request(
+            "replay" if replay else "debug", circuit, backend_combo.currentData(),
+            shot=shot_input.value() if replay else None,
+            seed=seed_input.value() if replay else 7,
+        ))
 
         def trace_ready(trace):
             root.debug_trace = trace
@@ -619,8 +642,15 @@ def build_editor(QtWidgets):
             debug_summary.setText("Trace unavailable.")
             status_label.setText(f"Debug trace failed: {message}")
 
-        worker.trace_ready.connect(trace_ready)
+        def trace_cancelled(message):
+            root.debug_trace = None
+            canvas.set_debug_operation(None)
+            debug_summary.setText("Trace cancelled; no new snapshots.")
+            status_label.setText(message)
+
+        worker.result_ready.connect(trace_ready)
         worker.failed.connect(trace_failed)
+        worker.cancelled.connect(trace_cancelled)
         worker.finished.connect(lambda: finish_job(worker))
         root._workers.append(worker)
         worker.start()
@@ -634,7 +664,9 @@ def build_editor(QtWidgets):
         except Exception as exc:
             status_label.setText(f"Circuit validation failed: {exc}")
             return
-        worker = SimulationWorker(backend_combo.currentData(), circuit, shots_input.value(), 7)
+        worker = ProcessJob(make_request(
+            "simulation", circuit, backend_combo.currentData(), shots=shots_input.value(),
+        ))
         run_button.setEnabled(False)
         debug_button.setEnabled(False)
         status_label.setText(f"Running on {backend_combo.currentText()}…")
@@ -655,7 +687,9 @@ def build_editor(QtWidgets):
             duration = result.execution_time_ms
             duration_text = f"{duration:.2f} ms" if duration is not None else "time unavailable"
             shot_text = (f"{result.shots} shots" if result.shots is not None else
-                         "statevector" if result.statevector is not None else "probabilities only")
+                         "statevector" if result.statevector is not None else
+                         "density matrix + probabilities" if result.density_matrix is not None
+                         else "exact probabilities only")
             status_label.setText(
                 f"{result.backend} {result.status} · {duration_text} · {shot_text}"
             )
@@ -665,10 +699,13 @@ def build_editor(QtWidgets):
 
         worker.result_ready.connect(show_result)
         worker.failed.connect(show_error)
+        worker.cancelled.connect(
+            lambda message: status_label.setText(message + " Previous result retained, if any."))
         worker.finished.connect(lambda: finish_job(worker))
         root._workers.append(worker)
         worker.start()
 
+    cancel_button.clicked.connect(cancel_active_job)
     run_button.clicked.connect(launch_simulation)
     debug_button.clicked.connect(lambda: launch_debug())
     replay_button.clicked.connect(lambda: launch_debug(replay=True))
@@ -684,9 +721,12 @@ def build_editor(QtWidgets):
     root.undo_button = undo_button
     root.redo_button = redo_button
     root.canvas = canvas
+    root.noise_combo, root.noise_input, root.noise_button = noise_combo, noise_input, noise_button
     root.to_circuit = canvas.to_circuit
     root.state_visualizer = state_visualizer
     root.set_statevector = state_visualizer.set_statevector
+    root.cancel_button = cancel_button
+    root.cancel_active_job = cancel_active_job
     root.run_button = run_button
     root.debug_button = debug_button
     root.backend_combo = backend_combo
