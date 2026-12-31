@@ -3,29 +3,30 @@ from __future__ import annotations
 
 import os
 
-from .agent.llm import DEFAULT_OLLAMA, DEFAULT_OPENAI, GEMMA4_MODEL, PRESETS, preset
+from .agent.llm import DEFAULT_OLLAMA, DEFAULT_OPENAI, GEMMA4_MODEL, KIMI_K3_MODEL, PRESETS, preset
 from .qwen_cloud import QWEN_BACKEND, QWEN_MODEL, qwen_endpoint
 
 
 def model_controls(QtCore, QtWidgets, prefix, *, discoverable=False, dhir=False):
     backend = QtWidgets.QComboBox()
     backend.setObjectName(prefix + "Backend")
-    backend.addItems(["ollama", "openai", QWEN_BACKEND])
-    backend.setItemData(2, "Qwen4-Max sends prompt and selected evidence to Alibaba Cloud.",
+    backend.addItems(["ollama", "openai", "kimi-k3-cli", QWEN_BACKEND])
+    backend.setItemData(backend.findText(QWEN_BACKEND), "Qwen4-Max sends prompt and selected evidence to Alibaba Cloud.",
                         QtCore.Qt.ItemDataRole.ToolTipRole)
     env_model = os.environ.get("WENGOLD_LLM_MODEL") or "qwen2.5-coder:7b"
     known = preset(env_model)
     configured = os.environ.get("WENGOLD_LLM_BACKEND", "").strip().lower()
     # Local environment settings never select a cloud backend.
-    initial = configured if configured in ("ollama", "openai") else (
+    initial = configured if configured in ("ollama", "openai", "kimi-k3-cli") else (
         known.backend if known else "ollama")
     backend.setCurrentText(initial)
     defaults = {"ollama": DEFAULT_OLLAMA, "openai": DEFAULT_OPENAI,
                 "kimi-k3-cli": "", QWEN_BACKEND: qwen_endpoint()}
-    endpoint = QtWidgets.QLineEdit(os.environ.get("WENGOLD_LLM_URL") or defaults[initial])
+    endpoint = QtWidgets.QLineEdit("" if initial == "kimi-k3-cli" else
+                                  os.environ.get("WENGOLD_LLM_URL") or defaults[initial])
     endpoint.setObjectName(prefix + "Endpoint")
-    endpoint.setPlaceholderText("Kimi K3 uses WENGOLD_K3_* paths; no HTTP endpoint")
-    endpoint.setToolTip("For Kimi K3 CLI, configure the executable, checkpoint and packed-trunk paths with WENGOLD_K3_* environment variables.")
+    endpoint.setToolTip("Kimi K3 CLI uses local WENGOLD_K3_* paths, not an HTTP endpoint.")
+    endpoint.setEnabled(initial != "kimi-k3-cli")
     if discoverable:
         model = QtWidgets.QComboBox()
         model.setEditable(True)
@@ -54,6 +55,10 @@ def model_controls(QtCore, QtWidgets, prefix, *, discoverable=False, dhir=False)
             set_model(last_model)
         elif endpoint.text().strip() in ("", DEFAULT_OLLAMA, DEFAULT_OPENAI):
             endpoint.setText(defaults[selected])
+        if selected == "kimi-k3-cli":
+            endpoint.setText("")
+            set_model(KIMI_K3_MODEL)
+        endpoint.setEnabled(selected != "kimi-k3-cli")
         previous = selected
 
     backend.currentTextChanged.connect(choose_backend)

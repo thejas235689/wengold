@@ -5,14 +5,21 @@ Qt is imported lazily so the CLI remains usable without PyQt6.
 """
 from __future__ import annotations
 
-from .studio_workspace import source, save_source, list_evidence, waveform, formal_report
+from .studio_workspace import list_evidence, waveform, formal_report
 from .studio_jobs import StudioJobs, crossprobe
 
 
 def make_studio_tabs(state, QtCore, QtGui, QtWidgets, parent=None):
     root = state["path"]
     jobs = StudioJobs(root)
-    tabs = QtWidgets.QTabWidget(parent)
+
+    class StudioTabs(QtWidgets.QTabWidget):
+        def minimumSizeHint(self):
+            # A hidden tool page may be taller than a laptop display.
+            # Keep the tab area usable while switching between workspaces.
+            return super().minimumSizeHint().boundedTo(QtCore.QSize(760, 290))
+
+    tabs = StudioTabs(parent)
     tabs.setObjectName("studioTabs")
     tabs.setDocumentMode(True)
     tabs.setMovable(False)
@@ -37,79 +44,16 @@ def make_studio_tabs(state, QtCore, QtGui, QtWidgets, parent=None):
         status.setText(str(message))
         status.setStyleSheet("color: #a12924" if error else "color: #594812")
 
-    # RTL source editor: load, modify, save with hash conflict detection.
-    edit_page, edit_layout = column()
-    edit_picker = QtWidgets.QComboBox()
-    edit_picker.setObjectName("rtlFilePicker")
-    edit_picker.addItems(files)
-    open_btn = QtWidgets.QPushButton("Open source")
-    save_btn = QtWidgets.QPushButton("Save source")
-    syntax_btn = QtWidgets.QPushButton("Check HDL syntax")
-    open_btn.setObjectName("openRtlButton")
-    save_btn.setObjectName("saveRtlButton")
-    toolbar(edit_layout, edit_picker, open_btn, save_btn, syntax_btn)
-    editor = QtWidgets.QPlainTextEdit()
-    editor.setObjectName("rtlEditor")
-    editor.setPlaceholderText("Open discovered RTL, UVM, verification and automation source files")
-    editor.setStyleSheet("font-family: monospace; font-size: 12px;")
-    edit_layout.addWidget(editor)
-    edit_detail = QtWidgets.QLabel("Changes must be saved and rechecked before reuse of evidence.")
-    edit_layout.addWidget(edit_detail)
-    edit_state = {"file": None, "sha": None, "loading": False, "dirty": False}
-
-    def load_editor(rel=None):
-        rel = rel or edit_picker.currentText()
-        if not rel:
-            alert("No indexed source", True)
-            return
-        if edit_state["dirty"]:
-            answer = QtWidgets.QMessageBox.question(
-                tabs, "Unsaved RTL", "Discard unsaved source edits?")
-            if answer != QtWidgets.QMessageBox.StandardButton.Yes:
-                return
-        try:
-            data = source(root, rel)
-            edit_state["loading"] = True
-            editor.setPlainText(data["content"])
-            edit_state.update(file=rel, sha=data["sha256"], dirty=False, loading=False)
-            alert(f"Opened {rel} ({data['bytes']} bytes)")
-        except Exception as exc:
-            edit_state["loading"] = False
-            alert(f"RTL open failed: {exc}", True)
-
-    def on_edit():
-        if not edit_state["loading"]:
-            edit_state["dirty"] = True
-            edit_detail.setText("Unsaved source. Syntax and formal results do not cover this edit.")
-
-    editor.textChanged.connect(on_edit)
-    open_btn.clicked.connect(lambda: load_editor())
-
-    def save_editor():
-        if not edit_state["file"]:
-            alert("Open a source file first", True)
-            return
-        try:
-            info = save_source(root, edit_state["file"], editor.toPlainText(),
-                               edit_state["sha"])
-            edit_state["sha"] = info["sha256"]
-            edit_state["dirty"] = False
-            edit_detail.setText("Saved. Re-index and rerun affected checks.")
-            alert("Saved " + edit_state["file"])
-        except Exception as exc:
-            alert(f"Save refused: {exc}", True)
-
-    save_btn.clicked.connect(save_editor)
+    from .native_sv import SVWorkspace
+    edit_page = SVWorkspace(root, files, jobs, alert, lambda: refresh_jobs())
+    tabs.svWorkspace = edit_page
+    editor = edit_page.editor
+    edit_picker = edit_page.pick
+    load_editor = edit_page.open
 
     def start_job(kind, rel, expr=""):
         if not rel:
             alert("Select a source file", True)
-            return
-        if kind == "syntax" and not rel.lower().endswith((".sv", ".v", ".vhd", ".vhdl")):
-            alert("HDL syntax check supports RTL/VHDL files only; Python/Tcl/PSS needs its own tool", True)
-            return
-        if kind == "syntax" and edit_state["dirty"] and rel == edit_state["file"]:
-            alert("Save or discard source edits first", True)
             return
         try:
             job = jobs.submit(kind, rel, expr=expr, engine="explicit", depth=12)
@@ -118,8 +62,13 @@ def make_studio_tabs(state, QtCore, QtGui, QtWidgets, parent=None):
         except Exception as exc:
             alert(f"Job refused: {exc}", True)
 
-    syntax_btn.clicked.connect(lambda: start_job("syntax", edit_state["file"]))
     tabs.addTab(edit_page, "RTL Editor")
+
+    def restore_workspace(index):
+        if edit_page.focused and tabs.widget(index) is not edit_page:
+            edit_page.focus_mode()
+
+    tabs.currentChanged.connect(restore_workspace)
 
     from .native_implementation import make_implementation_tab
     implementation = make_implementation_tab(root, files, QtCore, QtGui, QtWidgets)
@@ -215,7 +164,7 @@ def make_studio_tabs(state, QtCore, QtGui, QtWidgets, parent=None):
             probe.setPlainText(
                 f"{signal} — lexical matches; hierarchy not resolved\n" +
                 ("\n".join(lines) if lines else "No RTL token match"))
-            if matches["matches"]:
+            if matches["matches"] and not edit_page.path:
                 first = matches["matches"][0]
                 edit_picker.setCurrentText(first["file"])
         except Exception as exc:
@@ -247,14 +196,16 @@ def make_studio_tabs(state, QtCore, QtGui, QtWidgets, parent=None):
             return
         from pathlib import Path
         raw_path = Path(source["file"])
-        candidate = raw_path if raw_path.is_absolute() else (root / raw_path)
+        project = Path(root).resolve()
+        candidate = raw_path if raw_path.is_absolute() else (project / raw_path)
         try:
-            rel = candidate.resolve().relative_to(root.resolve()).as_posix()
+            rel = candidate.resolve().relative_to(project).as_posix()
         except ValueError:
             alert("Yosys source location is outside the active project root: " + str(raw_path), True)
             return
         try:
-            load_editor(rel)
+            if not load_editor(rel):
+                return
             cursor = editor.textCursor()
             cursor.movePosition(QtGui.QTextCursor.MoveOperation.Start)
             cursor.movePosition(QtGui.QTextCursor.MoveOperation.Down,
@@ -263,7 +214,7 @@ def make_studio_tabs(state, QtCore, QtGui, QtWidgets, parent=None):
             editor.setTextCursor(cursor)
             editor.centerCursor()
             tabs.setCurrentWidget(edit_page)
-            edit_detail.setText(
+            edit_page.tell(
                 f"Yosys elaborated source location: {rel}:{source.get('line', 1)}")
         except Exception as exc:
             alert("Could not open Yosys source location: " + str(exc), True)
@@ -301,7 +252,7 @@ def make_studio_tabs(state, QtCore, QtGui, QtWidgets, parent=None):
     formal_layout.addWidget(formal_result)
 
     def formal_action(kind):
-        if edit_state["dirty"] and edit_state["file"] == formal_picker.currentText():
+        if edit_page.dirty and edit_page.path == formal_picker.currentText():
             alert("Save or discard edited source before formal checking", True)
             return
         start_job(kind, formal_picker.currentText(), property_edit.text())
@@ -398,87 +349,25 @@ def make_studio_tabs(state, QtCore, QtGui, QtWidgets, parent=None):
     audit.clicked.connect(lambda: job_result.setPlainText(str(jobs.audit())))
     tabs.addTab(job_page, "Jobs & Signoff")
 
-    # Agents: Loop & Stitch is surfaced in the native workspace. The initial
-    # desktop integration previews real graph/plan agents; EDA execution remains
-    # with the configured tool adapters and is never implied by a preview PASS.
+    # Agents: actual project/graph facts and bounded orchestration stages.
     agent_page, agent_layout = column()
     agent_hint = QtWidgets.QLabel(
-        "Loop & Stitch: bounded agent iterations, dependency-aware execution, "
-        "conflict detection and evidence history.\n"
-        "This preview inspects the current graph and plan; it does not run RTL "
-        "simulation, formal proof or approve signoff.")
+        "Agent orchestration: inspect real design context and queued local verification stages.\n"
+        "No unattended RTL repair, unrestricted shell or automatic tapeout signoff.")
     agent_hint.setWordWrap(True)
     agent_layout.addWidget(agent_hint)
-
-    agent_controls = QtWidgets.QHBoxLayout()
     agent_plan = QtWidgets.QPushButton("Inspect graph-based agent plan")
-    agent_plan.setObjectName("inspectAgentPlan")
-    loop_iterations = QtWidgets.QSpinBox()
-    loop_iterations.setObjectName("loopStitchMaxIterations")
-    loop_iterations.setRange(1, 10)
-    loop_iterations.setValue(3)
-    loop_run = QtWidgets.QPushButton("Run Loop & Stitch Preview")
-    loop_run.setObjectName("runLoopStitchPreview")
-    agent_controls.addWidget(agent_plan)
-    agent_controls.addWidget(QtWidgets.QLabel("Max iterations"))
-    agent_controls.addWidget(loop_iterations)
-    agent_controls.addWidget(loop_run)
-    agent_controls.addStretch(1)
-    agent_layout.addLayout(agent_controls)
-
-    manifest_row = QtWidgets.QHBoxLayout()
-    manifest_input = QtWidgets.QLineEdit()
-    manifest_input.setObjectName("loopStitchManifestList")
-    manifest_input.setPlaceholderText(
-        "Reviewed project manifests, comma-separated: flows/smoke.json, flows/uvm.json")
-    manifest_run = QtWidgets.QPushButton("Run Reviewed Tool Agents")
-    manifest_run.setObjectName("runLoopStitchManifests")
-    manifest_row.addWidget(manifest_input, 1)
-    manifest_row.addWidget(manifest_run)
-    agent_layout.addLayout(manifest_row)
-    manifest_hint = QtWidgets.QLabel(
-        "Executes only explicitly selected, project-local simulation/UVM/RustDV/PSS or proof-aware SymbiYosys formal "
-        "manifests. This runs real configured commands; inspect each manifest first.")
-    manifest_hint.setWordWrap(True)
-    agent_layout.addWidget(manifest_hint)
-
-    repair_row = QtWidgets.QHBoxLayout()
-    repair_rtl = QtWidgets.QLineEdit()
-    repair_rtl.setObjectName("loopStitchRepairRtl")
-    repair_rtl.setPlaceholderText("Project-relative RTL file, e.g. rtl/top.sv")
-    repair_category = QtWidgets.QComboBox()
-    repair_category.setObjectName("loopStitchRepairCategory")
-    repair_category.addItems(["assertion_failure", "formal_counterexample",
-                              "mismatch", "elaboration_error", "unknown"])
-    repair_button = QtWidgets.QPushButton("Create Repair Proposal")
-    repair_button.setObjectName("createLoopStitchRepairProposal")
-    repair_approve_button = QtWidgets.QPushButton("Approve Candidate Copy")
-    repair_approve_button.setObjectName("approveLoopStitchRepairCandidate")
-    repair_approve_button.setEnabled(False)
-    repair_row.addWidget(repair_rtl, 2)
-    repair_row.addWidget(repair_category, 1)
-    repair_row.addWidget(repair_button)
-    repair_row.addWidget(repair_approve_button)
-    repair_payload_state = {"value": None}
-    agent_layout.addLayout(repair_row)
-    repair_evidence = QtWidgets.QPlainTextEdit()
-    repair_evidence.setObjectName("loopStitchRepairEvidence")
-    repair_evidence.setPlaceholderText(
-        "Paste relevant failure log / counterexample evidence. The proposal is read-only.")
-    repair_evidence.setMaximumHeight(78)
-    agent_layout.addWidget(repair_evidence)
-
+    from .native_ml import add_ml_action
+    from .native_rh import add_rh_action
+    agent_actions = QtWidgets.QHBoxLayout()
+    agent_actions.addWidget(agent_plan)
+    add_ml_action(agent_page, agent_actions)
+    add_rh_action(agent_page, agent_actions)
+    agent_layout.addLayout(agent_actions)
     agent_trace = QtWidgets.QPlainTextEdit()
     agent_trace.setObjectName("agentPlan")
     agent_trace.setReadOnly(True)
     agent_layout.addWidget(agent_trace)
-
-    loop_stitch_trace = QtWidgets.QPlainTextEdit()
-    loop_stitch_trace.setObjectName("loopStitchResults")
-    loop_stitch_trace.setReadOnly(True)
-    loop_stitch_trace.setPlaceholderText(
-        "Loop iterations, agent outcomes, stitched outputs and conflicts appear here.")
-    agent_layout.addWidget(loop_stitch_trace)
 
     def show_plan():
         try:
@@ -491,188 +380,20 @@ def make_studio_tabs(state, QtCore, QtGui, QtWidgets, parent=None):
         except Exception as exc:
             alert(f"Agent plan failed: {exc}", True)
 
-    def run_loop_stitch_preview():
-        try:
-            from .desktop import _agent
-            from .verification.orchestration import (
-                AgentReport, AgentStatus, AgentTask, LoopPolicy,
-                LoopStitchCoordinator,
-            )
-
-            class GraphContextAgent:
-                task = AgentTask("graph-context")
-
-                def execute(self, _context):
-                    graph = state["graph"]
-                    return AgentReport(
-                        "graph-context", AgentStatus.PASS,
-                        outputs={"graph_summary": {
-                            "nodes": len(graph.nodes),
-                            "edges": len(graph.edges),
-                            "rtl_blocks": len(state.get("block_names", [])),
-                            "complete": bool(state.get("complete", False)),
-                        }},
-                        findings=tuple(state.get("notes", [])),
-                    )
-
-            class VerificationPlanAgent:
-                task = AgentTask("verification-plan", ("graph-context",))
-
-                def execute(self, context):
-                    plan = _agent(state, "inspect verification dependencies")
-                    if not plan.get("ok", True):
-                        return AgentReport(
-                            "verification-plan", AgentStatus.ERROR,
-                            findings=(str(plan.get("error", "plan inspection failed")),),
-                        )
-                    return AgentReport(
-                        "verification-plan", AgentStatus.PASS,
-                        outputs={"verification_plan": {
-                            "steps": plan.get("steps", []),
-                            "summary": plan.get("summary", ""),
-                            "graph_nodes_seen": context["graph_summary"]["nodes"],
-                        }},
-                    )
-
-            coordinator = LoopStitchCoordinator()
-            result = coordinator.run(
-                [VerificationPlanAgent(), GraphContextAgent()],
-                policy=LoopPolicy(max_iterations=loop_iterations.value()),
-                required_outputs=("graph_summary", "verification_plan"),
-            )
-            import json
-            payload = result.as_dict()
-            payload["mode"] = "read_only_plan_preview"
-            payload["verification_claim"] = (
-                "No RTL simulation, formal proof, coverage run or signoff was executed."
-            )
-            loop_stitch_trace.setPlainText(json.dumps(payload, indent=2, default=str))
-            alert(
-                f"Loop & Stitch preview: {result.status.value.upper()} "
-                f"after {result.iterations} iteration(s); plan preview only."
-            )
-        except Exception as exc:
-            loop_stitch_trace.setPlainText(f"Loop & Stitch preview failed: {type(exc).__name__}: {exc}")
-            alert(f"Loop & Stitch preview failed: {exc}", True)
-
-    def run_reviewed_manifest_agents():
-        selected = [item.strip() for item in manifest_input.text().replace("\n", ",").split(",")
-                    if item.strip()]
-        if not selected:
-            alert("Enter at least one reviewed project manifest", True)
-            return
-        manifest_run.setEnabled(False)
-        loop_stitch_trace.setPlainText(
-            "RUNNING · launching selected reviewed manifest agents; "
-            "tool logs and evidence hashes will be collected…")
-
-        class ManifestWorker(QtCore.QObject):
-            finished = QtCore.pyqtSignal(object)
-            failed = QtCore.pyqtSignal(str)
-
-            def __init__(self, project_root, manifest_paths):
-                super().__init__()
-                self.project_root = project_root
-                self.manifest_paths = manifest_paths
-
-            @QtCore.pyqtSlot()
-            def run(self):
-                try:
-                    from .verification.manifest_agents import run_reviewed_manifests
-                    result = run_reviewed_manifests(self.project_root, self.manifest_paths)
-                    self.finished.emit(result.as_dict())
-                except Exception as exc:
-                    self.failed.emit(f"{type(exc).__name__}: {exc}")
-
-        thread = QtCore.QThread(agent_page)
-        worker = ManifestWorker(state["path"], selected)
-        worker.moveToThread(thread)
-
-        def manifest_finished(payload):
-            import json
-            loop_stitch_trace.setPlainText(json.dumps(payload, indent=2, default=str))
-            manifest_run.setEnabled(True)
-            alert(
-                f"Reviewed tool agents: {payload['status'].upper()} "
-                f"after {payload['iterations']} iteration(s). "
-                "Inspect evidence and logs; this is not signoff."
-            )
-
-        def manifest_failed(message):
-            loop_stitch_trace.setPlainText("Manifest orchestration error: " + message)
-            manifest_run.setEnabled(True)
-            alert("Manifest orchestration failed: " + message, True)
-
-        thread.started.connect(worker.run)
-        worker.finished.connect(manifest_finished)
-        worker.failed.connect(manifest_failed)
-        worker.finished.connect(thread.quit)
-        worker.failed.connect(thread.quit)
-        thread.finished.connect(worker.deleteLater)
-        thread.finished.connect(thread.deleteLater)
-        agent_page.loopStitchThread = thread
-        agent_page.loopStitchWorker = worker
-        thread.start()
-
-    def create_repair_proposal():
-        repair_payload_state["value"] = None
-        repair_approve_button.setEnabled(False)
-        rtl_rel = repair_rtl.text().strip()
-        evidence = repair_evidence.toPlainText().strip()
-        if not rtl_rel or not evidence:
-            alert("Provide an RTL file and its failure evidence", True)
-            return
-        try:
-            from .verification.repair_agents import RepairProposalAgent
-            agent = RepairProposalAgent(
-                state["path"], rtl_rel,
-                {"category": repair_category.currentText(), "file": rtl_rel,
-                 "log": evidence},
-            )
-            report = agent.execute({})
-            import json
-            loop_stitch_trace.setPlainText(json.dumps(report.as_dict(), indent=2))
-            if report.status.value == "pass":
-                repair_payload_state["value"] = report.outputs.get("repair_proposal:" + rtl_rel)
-                repair_approve_button.setEnabled(bool(repair_payload_state["value"]))
-                alert("Proposal generated in memory. Review the diff before approving a separate candidate copy.")
-            else:
-                alert("Repair proposal not generated: " + "; ".join(report.findings), True)
-        except Exception as exc:
-            alert(f"Repair proposal failed: {type(exc).__name__}: {exc}", True)
-
-    def approve_repair_candidate():
-        payload = repair_payload_state.get("value")
-        if not payload:
-            alert("Create and review a repair proposal first", True)
-            return
-        answer = QtWidgets.QMessageBox.question(
-            tabs, "Approve candidate copy",
-            "Write this proposal as a NEW file under results/approved_repairs? "
-            "The original RTL will not be overwritten. Verification will remain NOT RUN.",
-        )
-        if answer != QtWidgets.QMessageBox.StandardButton.Yes:
-            alert("Candidate copy approval cancelled")
-            return
-        try:
-            from .verification.repair_agents import approve_candidate_copy
-            result = approve_candidate_copy(
-                state["path"], payload, approved=True,
-                expected_source_sha256=payload.get("source_sha256"),
-                expected_candidate_sha256=payload.get("candidate_sha256"),
-            )
-            import json
-            loop_stitch_trace.setPlainText(json.dumps(result, indent=2))
-            repair_approve_button.setEnabled(False)
-            alert("Approved candidate copy written. Original RTL is unchanged; verification NOT RUN.")
-        except Exception as exc:
-            alert(f"Candidate approval refused: {type(exc).__name__}: {exc}", True)
-
     agent_plan.clicked.connect(show_plan)
-    loop_run.clicked.connect(run_loop_stitch_preview)
-    manifest_run.clicked.connect(run_reviewed_manifest_agents)
-    repair_button.clicked.connect(create_repair_proposal)
-    repair_approve_button.clicked.connect(approve_repair_candidate)
+    from .native_loop_stitch import make_loop_stitch_panel
+    loop_panel = make_loop_stitch_panel(root, lambda: state, QtCore, QtWidgets, alert)
+    agent_layout.addWidget(loop_panel)
+    tabs.loopStitchPanel = loop_panel
+    tabs.loopStitchViewer = loop_panel.viewer
+    tabs.loopStitchRunButton = loop_panel.previewButton
+    tabs.loopStitchIterations = loop_panel.iterations
+    tabs.loopStitchManifestInput = loop_panel.manifestInput
+    tabs.loopStitchManifestRunButton = loop_panel.runButton
+    tabs.loopStitchRepairRtl = loop_panel.repairRtl
+    tabs.loopStitchRepairEvidence = loop_panel.repairEvidence
+    tabs.loopStitchRepairButton = loop_panel.repairButton
+    tabs.loopStitchRepairApproveButton = loop_panel.approveButton
     tabs.addTab(agent_page, "Agents")
 
     # Quantum Design Studio is loaded lazily and shares the standalone editor.
@@ -688,6 +409,7 @@ def make_studio_tabs(state, QtCore, QtGui, QtWidgets, parent=None):
         quantum_notice.setWordWrap(True)
         quantum_layout.addWidget(quantum_notice)
         tabs.addTab(quantum_page, "Quantum Studio (Unavailable)")
+    tabs.quantumPage = quantum_page
 
     # Durable queue: multiple external worker processes can claim transactionally.
     from .studio_durable import DurableQueue
@@ -772,16 +494,13 @@ def make_studio_tabs(state, QtCore, QtGui, QtWidgets, parent=None):
         files[:] = updated
         implementation.refreshSources(updated)
         dv_page.refreshSources(updated)
-        if edit_state["file"] and edit_state["file"] not in updated:
-            edit_state.update(file=None, sha=None, dirty=False)
-            editor.setPlainText("")
-            edit_detail.setText("Previously open file was removed; choose another source.")
-        for picker in (edit_picker, formal_picker, worker_source):
+        edit_page.refresh_files(updated)
+        edit_page.refresh_waves()
+        for picker in (formal_picker, worker_source):
             previous = picker.currentText()
             picker.blockSignals(True)
             picker.clear()
-            allowed = (updated if picker is edit_picker
-                       else [p for p in updated if p.lower().endswith((".sv", ".v", ".vhd", ".vhdl"))])
+            allowed = [p for p in updated if p.lower().endswith((".sv", ".v", ".vhd", ".vhdl"))]
             picker.addItems(allowed)
             if previous in allowed:
                 picker.setCurrentText(previous)
@@ -790,8 +509,8 @@ def make_studio_tabs(state, QtCore, QtGui, QtWidgets, parent=None):
         alert(f"Discovered {len(updated)} project files")
 
     tabs.refreshProjectSources = refresh_project_sources
-    tabs.editorDirty = lambda: edit_state["dirty"]
-    tabs.editorFile = lambda: edit_state["file"]
+    tabs.editorDirty = lambda: edit_page.dirty
+    tabs.editorFile = lambda: edit_page.path
     tabs.refreshEvidence = refresh_evidence
     tabs.refreshJobs = refresh_jobs
     tabs.loadSource = load_editor
@@ -801,15 +520,6 @@ def make_studio_tabs(state, QtCore, QtGui, QtWidgets, parent=None):
     tabs.formalViewer = formal_result
     tabs.jobTable = job_table
     tabs.agentViewer = agent_trace
-    tabs.loopStitchViewer = loop_stitch_trace
-    tabs.loopStitchRunButton = loop_run
-    tabs.loopStitchIterations = loop_iterations
-    tabs.loopStitchManifestInput = manifest_input
-    tabs.loopStitchManifestRunButton = manifest_run
-    tabs.loopStitchRepairRtl = repair_rtl
-    tabs.loopStitchRepairEvidence = repair_evidence
-    tabs.loopStitchRepairButton = repair_button
-    tabs.loopStitchRepairApproveButton = repair_approve_button
     refresh_evidence()
     refresh_jobs()
     return tabs

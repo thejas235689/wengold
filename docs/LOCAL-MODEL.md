@@ -260,72 +260,36 @@ These roles generate read-only drafts or review notes. They do not edit RTL,
 run EDA, credit coverage, establish a proof, or grant signoff. Use the
 existing independent simulation and formal workflows to establish those results.
 
-## Kimi K3 through the native C inference engine
 
-WENGOLD now has an optional **kimi-k3-cli** model backend for
-[FareedKhan-dev/kimi-k3-in-c](https://github.com/FareedKhan-dev/kimi-k3-in-c).
-The upstream project is a C99/OpenMP CPU inference engine. Its CLI writes a
-official XTML chat mode and the checkpoint tokenizer. WENGOLD creates a
-one-turn JSONL history (system + user), invokes the CLI with --chat and
---incremental, then reads the assistant record written back to that history.
-It sends /exit to close the upstream REPL after the first response. This keeps
-the official chat template and role boundaries instead of treating the
-instruction-tuned checkpoint as raw text completion.
+## Optional local Kimi K3 C engine
 
-### Install the upstream engine
+The `kimi-k3-in-c` preset connects to the local
+[upstream C executable](https://github.com/FareedKhan-dev/kimi-k3-in-c).
+It does not download or install weights, run a remote service, or request
+cloud access. Build and configure the engine separately, then provide local
+absolute paths (example paths only):
 
 ```sh
-git clone https://github.com/FareedKhan-dev/kimi-k3-in-c.git
-cd kimi-k3-in-c
-make -j
-make test
-./bin/k3 --help
-```
-
-Complete the upstream model setup separately. Its README describes a roughly
-**1.56 TB checkpoint** and a roughly **109 GB packed trunk**. Run its doctor and
-download/packing steps only after checking available disk, RAM, and the
-checkpoint's own access and licence terms. The C inference engine's Apache-2.0
-licence does not automatically grant rights to the model weights.
-
-Configure WENGOLD with the paths on the machine running Studio:
-
-```sh
-export WENGOLD_LLM_MODEL=kimi-k3-in-c
-export WENGOLD_LLM_BACKEND=kimi-k3-cli
-export WENGOLD_K3_BIN="$HOME/kimi-k3-in-c/bin/k3"
-export WENGOLD_K3_MODEL_DIR="$HOME/k3model"
-export WENGOLD_K3_TRUNK_DIR="$HOME/k3trunk"
-export WENGOLD_K3_TOK_DIR="$HOME/k3model"
-export WENGOLD_K3_PRESET=auto
+export WENGOLD_K3_BIN=/opt/kimi/k3
+export WENGOLD_K3_MODEL_DIR=/models/kimi-k3
+export WENGOLD_K3_TRUNK_DIR=/models/kimi-k3-packed
+export WENGOLD_K3_TOK_DIR=/models/kimi-k3-tokenizer
 export WENGOLD_K3_GEN=256
 export WENGOLD_K3_TIMEOUT=3600
-wengold doctor --llm
 ```
 
-The native **Local AI** and **DV Workflow** model controls also expose
-**Use Kimi K3 C**. The model selection does not download weights or start
-the engine automatically; configure the environment and restart WENGOLD.
+Select Kimi K3 in Local AI or the DV Workflow preset chooser; the preset routes
+to the local engine. For CLI workflows, select `--backend kimi-k3-cli` where
+supported. Default chat mode uses one-turn XTML JSONL history in a private
+temporary directory, not prompt text in command-line arguments. It accepts
+a single nonempty assistant response only after the exact supplied history
+and rejects missing/invalid histories, changed input messages, timeouts and
+nonzero exits. The history is not retained and reasoning fields are not
+returned. No engineering draft is treated as executed or verified.
 
-The adapter refuses to accept output if the executable fails or times out,
-the JSONL history is malformed, no assistant turn was completed, or response
-text is empty. It uses argument-list subprocess execution (no shell) and
-private temporary history files. The upstream CLI returns a nonzero status for
-incomplete chat turns and routed-expert load drops; WENGOLD rejects those runs.
-Proprietary RTL prompts remain on the local machine.
-
-### Important capability boundaries
-
-- This first adapter is **text-only, one-turn inference per process**. It uses
-  the official XTML chat REPL for each request, then exits. A persistent K3
-  session that reuses loaded weights and KV state across WENGOLD requests is
-  not implemented yet, so repeated requests may pay substantial startup and
-  model-loading cost. It does not expose an HTTP server, invoke WENGOLD tools,
-  or autonomously execute EDA commands.
-- It is available for drafting RTL and explaining already-established
-  verification evidence. Model output is advisory and never changes proof,
-  simulation, coverage, or signoff status.
-- The upstream README describes CPU inference and memory presets, but real
-  performance depends on your CPU, RAM, storage bandwidth, and checkpoint
-  setup. WENGOLD CI uses a fake CLI for adapter tests; it does not download
-  the checkpoint or claim a real Kimi K3 inference run.
+`WENGOLD_K3_MODE=raw` selects the legacy plain completion protocol. It is
+not accepted for instruction-dependent drafting or failure explanations.
+Readiness checks establish only local executable/directory availability;
+tests exercise the protocol with a fake executable, not a real Kimi
+checkpoint. Check upstream build, model license and storage requirements
+before installation (full checkpoint is approximately 1.56 TB).

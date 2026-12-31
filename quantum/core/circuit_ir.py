@@ -8,7 +8,9 @@ SCHEMA_VERSION = "1.0"
 SINGLE_QUBIT = {"I", "H", "X", "Y", "Z", "S", "SDG", "T", "TDG", "SX", "RX", "RY", "RZ"}
 TWO_QUBIT = {"CNOT", "CX", "CZ", "SWAP", "ISWAP", "RXX", "RYY", "RZZ"}
 THREE_QUBIT = {"CCX", "TOFFOLI", "CSWAP"}
-NON_UNITARY = {"MEASURE", "RESET", "BARRIER", "DELAY"}
+NOISE_CHANNELS = frozenset({"BIT_FLIP", "PHASE_FLIP", "DEPOLARIZING",
+                            "AMPLITUDE_DAMPING", "PHASE_DAMPING"})
+NON_UNITARY = {"MEASURE", "RESET", "BARRIER", "DELAY"} | NOISE_CHANNELS
 
 
 class CircuitValidationError(ValueError):
@@ -113,7 +115,14 @@ def validate_circuit(circuit: Circuit) -> None:
             raise CircuitValidationError(f"{gate} requires exactly two targets and no controls")
         if gate in SINGLE_QUBIT and (len(op.targets), len(op.controls)) != (1, 0):
             raise CircuitValidationError(f"{gate} requires exactly one target and no controls")
-        if gate in {"RX", "RY", "RZ", "RXX", "RYY", "RZZ"}:
+        if gate in NOISE_CHANNELS:
+            if (len(op.targets), len(op.controls)) != (1, 0):
+                raise CircuitValidationError(f"{gate} requires exactly one target and no controls")
+            # Bounds also exclude NaN and infinities, without converting huge integers.
+            if (len(op.params) != 1 or not isinstance(op.params[0], (int, float))
+                    or not 0 <= op.params[0] <= 1):
+                raise CircuitValidationError(f"{gate} requires one probability in [0, 1]")
+        elif gate in {"RX", "RY", "RZ", "RXX", "RYY", "RZZ"}:
             if len(op.params) != 1 or not isinstance(op.params[0], (int, float)):
                 raise CircuitValidationError(f"{gate} requires one numeric rotation parameter")
         elif op.params:

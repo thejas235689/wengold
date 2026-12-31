@@ -67,8 +67,8 @@ class LoopPolicy:
     stop_on_non_retryable_failure: bool = True
 
     def __post_init__(self) -> None:
-        if self.max_iterations < 1:
-            raise ValueError("max_iterations must be at least 1")
+        if type(self.max_iterations) is not int or not 1 <= self.max_iterations <= 20:
+            raise ValueError("max_iterations must be an integer in 1..20")
 
 
 @dataclass(frozen=True)
@@ -171,6 +171,8 @@ class LoopStitchCoordinator:
         if not agents:
             raise ValueError("at least one verification agent is required")
         ordered = self._order_agents(agents)
+        if ledger is not None and not ledger.audit().ok:
+            raise RuntimeError("existing Loop & Stitch ledger failed hash-chain audit")
         base_context = dict(context or {})
         history: list[dict[str, Any]] = []
         final_reports: list[AgentReport] = []
@@ -179,19 +181,34 @@ class LoopStitchCoordinator:
 
         for iteration in range(1, policy.max_iterations + 1):
             reports: list[AgentReport] = []
-            passed: set[str] = set()
-            iteration_context = dict(base_context)
+            by_report: dict[str, AgentReport] = {}
             for agent in ordered:
                 task = agent.task
-                failed_deps = [dep for dep in task.depends_on if dep not in passed]
+                dependencies = [by_report[dep] for dep in task.depends_on]
+                failed_deps = [dep for dep in dependencies if dep.status is not AgentStatus.PASS]
                 if failed_deps:
                     report = AgentReport(
                         task.agent_id, AgentStatus.BLOCKED,
-                        findings=("blocked by dependencies: " + ", ".join(failed_deps),),
+                        findings=("blocked by dependencies: " + ", ".join(dep.agent_id for dep in failed_deps),),
+                        retryable=all(dep.retryable for dep in failed_deps),
                     )
                 else:
+                    # Only explicitly declared, successful dependency outputs
+                    # enter this callback. Resolve conflicts before execution,
+                    # not after an agent has acted on silently overwritten data.
+                    dependency_stitch = self.stitcher.stitch(dependencies, resolutions=resolutions)
+                    overlap = [key for key, value in dependency_stitch.outputs.items()
+                               if key in base_context and base_context[key] != value]
+                    if dependency_stitch.conflicts or overlap:
+                        report = AgentReport(
+                            task.agent_id, AgentStatus.BLOCKED,
+                            findings=("conflicting dependency/context outputs; review before execution",),
+                        )
+                        reports.append(report)
+                        by_report[task.agent_id] = report
+                        continue
                     try:
-                        report = agent.execute(dict(iteration_context))
+                        report = agent.execute({**base_context, **dependency_stitch.outputs})
                         if report.agent_id != task.agent_id:
                             raise ValueError(
                                 f"agent {task.agent_id!r} returned report for {report.agent_id!r}"
@@ -202,10 +219,8 @@ class LoopStitchCoordinator:
                             findings=(f"agent execution raised {type(exc).__name__}: {exc}",),
                             retryable=False,
                         )
-                    if report.status is AgentStatus.PASS:
-                        passed.add(task.agent_id)
-                        iteration_context.update(report.outputs)
                 reports.append(report)
+                by_report[task.agent_id] = report
 
             stitch = self.stitcher.stitch(
                 reports, required_keys=required_outputs, resolutions=resolutions
@@ -213,12 +228,14 @@ class LoopStitchCoordinator:
             all_passed = all(r.status is AgentStatus.PASS for r in reports)
             if all_passed and stitch.consistent:
                 status = RunStatus.PASS
-            elif any(r.retryable for r in reports if r.status is not AgentStatus.PASS):
-                status = RunStatus.INCOMPLETE
-            elif any(r.status is AgentStatus.FAIL for r in reports):
+            elif any(r.status is AgentStatus.FAIL and not r.retryable for r in reports):
                 status = RunStatus.FAIL
-            elif any(r.status in (AgentStatus.ERROR, AgentStatus.BLOCKED) for r in reports):
+            elif any(r.status in (AgentStatus.ERROR, AgentStatus.BLOCKED)
+                     and not r.retryable for r in reports):
                 status = RunStatus.BLOCKED
+            elif any(r.status in (AgentStatus.FAIL, AgentStatus.INCONCLUSIVE, AgentStatus.BLOCKED)
+                     for r in reports):
+                status = RunStatus.INCOMPLETE
             elif not stitch.consistent:
                 status = RunStatus.BLOCKED
             else:
@@ -243,7 +260,8 @@ class LoopStitchCoordinator:
                 r.status is not AgentStatus.PASS and not r.retryable
                 for r in reports
             ):
-                status = RunStatus.FAIL
+                # INCONCLUSIVE evidence is not a materialized tool failure.
+                # Stop without relabelling the outcome as FAIL or PASS.
                 break
 
         result = LoopStitchResult(status, len(history), final_reports, final_stitch, history)
@@ -254,6 +272,8 @@ class LoopStitchCoordinator:
     @staticmethod
     def _order_agents(agents: list[VerificationAgent]) -> list[VerificationAgent]:
         by_id = {agent.task.agent_id: agent for agent in agents}
+        if any(not isinstance(key, str) or not key for key in by_id):
+            raise ValueError("agent IDs must be nonempty strings")
         if len(by_id) != len(agents):
             raise ValueError("agent IDs must be unique")
         for agent in agents:

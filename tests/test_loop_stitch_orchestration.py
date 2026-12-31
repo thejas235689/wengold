@@ -135,3 +135,41 @@ def test_ledger_records_iterations_and_final_result(tmp_path):
     kinds = [record["kind"] for record in ledger]
     assert kinds == ["loop_stitch_iteration", "loop_stitch_result"]
     assert ledger.audit().ok
+
+
+def test_retryable_dependency_recovers_before_dependant_runs():
+    a = FakeAgent("a", lambda _ctx, call: AgentReport("a",
+        AgentStatus.FAIL if call == 1 else AgentStatus.PASS,
+        outputs={"a": 5} if call > 1 else {}, retryable=call == 1))
+    b = FakeAgent("b", lambda ctx, _call: AgentReport("b", AgentStatus.PASS,
+        outputs={"b": ctx["a"]}), depends_on=("a",))
+    result = LoopStitchCoordinator().run([a, b], policy=LoopPolicy(max_iterations=2))
+    assert result.status is RunStatus.PASS
+    assert result.iterations == 2
+    assert b.calls == 1
+    assert result.history[0]["reports"][1]["status"] == "blocked"
+
+
+def test_unrelated_outputs_are_not_exposed_and_conflicts_block_before_callback():
+    a = FakeAgent("a", lambda _ctx, _call: AgentReport("a", AgentStatus.PASS, {"x": 1}))
+    b = FakeAgent("b", lambda _ctx, _call: AgentReport("b", AgentStatus.PASS, {"x": 2}))
+    c = FakeAgent("c", lambda ctx, _call: AgentReport("c", AgentStatus.PASS,
+        {"seen_x": "x" in ctx}))
+    d = FakeAgent("d", lambda _ctx, _call: AgentReport("d", AgentStatus.PASS),
+        depends_on=("a", "b"))
+    result = LoopStitchCoordinator().run([a,b,c,d])
+    assert c.calls == 1
+    assert result.stitch.outputs["seen_x"] is False
+    assert d.calls == 0
+    assert result.status is RunStatus.BLOCKED
+
+
+def test_corrupt_ledger_blocks_before_agent_side_effect(tmp_path):
+    import pytest
+    from wengold.ledger.store import Ledger
+    path = tmp_path / "ledger.jsonl"
+    path.write_text("malformed\n")
+    agent = FakeAgent("a", lambda _ctx,_call: AgentReport("a",AgentStatus.PASS))
+    with pytest.raises(RuntimeError, match="hash-chain audit"):
+        LoopStitchCoordinator().run([agent], ledger=Ledger(path))
+    assert agent.calls == 0

@@ -151,21 +151,49 @@ def test_real_model_smoke_requires_configuration(monkeypatch, tmp_path):
                         "--output", str(tmp_path / "evidence.json")]) == 2
 
 
-def test_kimi_k3_cli_is_a_supported_local_ai_backend(monkeypatch, tmp_path):
-    from wengold.agent.llm import KIMI_K3_MODEL, KimiK3CLIModel
+def test_native_satya_campaign_controls_and_worker(tmp_path, monkeypatch):
+    import os
+    import time
+    import json
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    QtWidgets = pytest.importorskip("PyQt6.QtWidgets")
+    from PyQt6 import QtCore, QtGui
+    from wengold import native_ai
 
-    binary = tmp_path / "k3"
-    binary.write_text("#!/bin/sh\nexit 0\n")
-    binary.chmod(0o755)
-    model_dir, trunk_dir = tmp_path / "model", tmp_path / "trunk"
-    model_dir.mkdir()
-    trunk_dir.mkdir()
-    monkeypatch.setenv("WENGOLD_K3_BIN", str(binary))
-    monkeypatch.setenv("WENGOLD_K3_MODEL_DIR", str(model_dir))
-    monkeypatch.setenv("WENGOLD_K3_TRUNK_DIR", str(trunk_dir))
-    client = model_client("kimi-k3-cli", "", KIMI_K3_MODEL)
-    assert isinstance(client, KimiK3CLIModel)
-    assert client.backend == "kimi-k3-cli"
-    assert callable(client._require_instruction_following)
-    with pytest.raises(ValueError, match="kimi-k3-in-c"):
-        model_client("kimi-k3-cli", "", "wrong-model")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    calls = []
+    def mock_run(root, model, operation, **kw):
+        calls.append((model, operation, kw))
+        return {"ok": True, "status": "campaign_generated_unverified",
+                "artifacts": {"manifest.json": {"code": '{"planned": 2}', "sha256": "x"}}}
+    monkeypatch.setattr(native_ai, "satya_run", mock_run)
+    page = native_ai.create_ai_tab(str(tmp_path), QtCore, QtGui, QtWidgets)
+    def find(cls, name):
+        return page.findChild(cls, name)
+    operation = find(QtWidgets.QComboBox, "aiSatyaOperation")
+    assert operation.findText("run") >= 0
+    axes = find(QtWidgets.QLineEdit, "aiSatyaAxes")
+    assert not axes.isEnabled()
+    operation.setCurrentText("campaign")
+    assert axes.isEnabled()
+    find(QtWidgets.QLineEdit, "aiSatyaModel").setText("model.pss")
+    axes.setText("test.value=1,3")
+    find(QtWidgets.QLineEdit, "aiSatyaSkews").setText("-2,0,2")
+    find(QtWidgets.QSpinBox, "aiSatyaTries").setValue(2)
+    button = find(QtWidgets.QPushButton, "aiSatyaRun")
+    button.click()
+    preview = find(QtWidgets.QPlainTextEdit, "aiArtifactPreview")
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        app.processEvents()
+        if preview.toPlainText() == '{"planned": 2}' and not any(
+                thread.isRunning() for thread in page.findChildren(QtCore.QThread)):
+            break
+        time.sleep(0.01)
+    assert calls and calls[0][0:2] == ("model.pss", "campaign")
+    assert calls[0][2]["axes"] == ("test.value=1,3",)
+    assert calls[0][2]["skews"] == (-2, 0, 2)
+    assert calls[0][2]["tries"] == 2
+    assert preview.toPlainText() == '{"planned": 2}'
+    assert json.loads(find(QtWidgets.QPlainTextEdit, "aiEvidence").toPlainText())["status"] == "campaign_generated_unverified"
+    page.close()

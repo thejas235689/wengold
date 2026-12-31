@@ -18,6 +18,14 @@ def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def _read_source(path: Path) -> str:
+    with path.open("rb") as stream:
+        data = stream.read(220_001)
+    if len(data) > 220_000:
+        raise ValueError("RTL file exceeds 220 KB proposal limit")
+    return data.decode("utf-8")
+
+
 class RepairProposalAgent:
     def __init__(self, project_root: str | Path, rtl_rel: str,
                  failure: dict, *, repairer: Repairer | None = None) -> None:
@@ -28,8 +36,9 @@ class RepairProposalAgent:
         self.task = AgentTask("repair-proposal:" + rtl_rel)
 
     def execute(self, context) -> AgentReport:
-        path = (self.project_root / self.rtl_rel).resolve()
-        if (not path.is_relative_to(self.project_root) or
+        rel = Path(self.rtl_rel)
+        path = (self.project_root / rel).resolve()
+        if (rel.is_absolute() or ".." in rel.parts or not path.is_relative_to(self.project_root) or
                 path.suffix.lower() not in {".sv", ".v"} or not path.is_file()):
             return AgentReport(self.task.agent_id, AgentStatus.BLOCKED,
                                findings=("RTL path must be an existing project-local .sv/.v file",))
@@ -37,8 +46,8 @@ class RepairProposalAgent:
             return AgentReport(self.task.agent_id, AgentStatus.BLOCKED,
                                findings=("RTL file exceeds 220 KB proposal limit",))
         try:
-            original = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
+            original = _read_source(path)
+        except (OSError, ValueError) as exc:
             return AgentReport(self.task.agent_id, AgentStatus.ERROR,
                                findings=(f"{type(exc).__name__}: {exc}",))
         proposal = self.repairer.propose(self.failure)
@@ -86,15 +95,19 @@ def approve_candidate_copy(
     rtl_rel = payload.get("rtl_file")
     if not isinstance(rtl_rel, str) or not rtl_rel:
         raise ValueError("proposal is missing rtl_file")
-    source = (root / rtl_rel).resolve()
-    if (not source.is_relative_to(root) or source.suffix.lower() not in {".sv", ".v"}
+    rel = Path(rtl_rel)
+    source = (root / rel).resolve()
+    if (rel.is_absolute() or ".." in rel.parts or not source.is_relative_to(root)
+            or source.suffix.lower() not in {".sv", ".v"}
             or not source.is_file()):
         raise ValueError("proposal source must be an existing project-local .sv/.v file")
-    source_text = source.read_text(encoding="utf-8")
+    if source.stat().st_size > 220_000:
+        raise ValueError("RTL file exceeds 220 KB proposal limit")
+    source_text = _read_source(source)
     source_hash = _sha256(source_text)
     candidate = payload.get("candidate_text")
-    if not isinstance(candidate, str):
-        raise ValueError("proposal does not contain candidate text")
+    if not isinstance(candidate, str) or len(candidate.encode("utf-8")) > 220_000:
+        raise ValueError("proposal must contain bounded candidate text")
     candidate_hash = _sha256(candidate)
     if expected_source_sha256 != payload.get("source_sha256") or source_hash != payload.get("source_sha256"):
         raise RuntimeError("source RTL changed since proposal generation; regenerate the proposal")
@@ -102,20 +115,23 @@ def approve_candidate_copy(
         raise RuntimeError("candidate hash mismatch; proposal may have been altered")
 
     candidate_root = root / "results" / "approved_repairs"
-    candidate_root.mkdir(parents=True, exist_ok=True)
-    resolved_candidate_root = candidate_root.resolve()
-    if not resolved_candidate_root.is_relative_to(root):
-        raise ValueError("approved_repairs directory escapes project root")
-    destination = candidate_root / rtl_rel
-    resolved_destination = destination.resolve()
-    if not resolved_destination.is_relative_to(resolved_candidate_root):
+    destination = candidate_root / rel
+    # Validate all existing path components before creating directories.
+    # Do not follow symlinks in the output tree, even to another project path.
+    current = root
+    output_rel = destination.relative_to(root)
+    for component in output_rel.parts[:-1]:
+        current = current / component
+        if current.is_symlink() or not current.resolve().is_relative_to(root):
+            raise ValueError("candidate destination directory escapes approved_repairs or is a symlink")
+    if destination.is_symlink() or not destination.resolve().is_relative_to(candidate_root.resolve()):
         raise ValueError("candidate destination escapes approved_repairs")
     destination.parent.mkdir(parents=True, exist_ok=True)
-    if not destination.parent.resolve().is_relative_to(resolved_candidate_root):
+    if not destination.parent.resolve().is_relative_to(candidate_root.resolve()):
         raise ValueError("candidate destination parent escapes approved_repairs")
 
     # O_EXCL prevents accidental replacement, including a race between checks.
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(str(destination), flags, 0o600)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as stream:
@@ -134,7 +150,7 @@ def approve_candidate_copy(
         "source_path": rtl_rel,
         "source_sha256": source_hash,
         "candidate_sha256": candidate_hash,
-        "source_unchanged": source.read_text(encoding="utf-8") == source_text,
+        "source_unchanged": _read_source(source) == source_text,
         "verification_status": "NOT_RUN",
         "next_step": "review candidate copy, then run fresh syntax, simulation, formal and coverage checks",
     }

@@ -12,13 +12,13 @@ Each iteration performs:
 
 1. Resolve agent dependency order.
 2. Execute an agent only after all declared dependencies pass.
-3. Pass only successful upstream outputs to downstream agents.
+3. Pass only explicitly declared, successful direct dependency outputs to downstream agents. Conflicting or base-context-overlapping keys block that downstream callback before it runs.
 4. Collect structured status, findings, output values, and evidence references.
 5. Stitch the successful outputs and check required output keys.
 6. Stop on a consistent all-pass result, a terminal failure/block, or the
    configured iteration limit.
 
-Retryable failures can be attempted again up to LoopPolicy.max_iterations.
+Retryable failures can be attempted again up to the bounded LoopPolicy.max_iterations (1–20). Dependency cycles and malformed inputs are rejected before callbacks; an existing ledger is audited before execution.
 Exhaustion returns INCOMPLETE; it never upgrades a failure to PASS. Missing
 tools, timeouts, crashes, and inconclusive formal runs should be mapped to
 non-PASS agent statuses by the adapter that owns the tool result.
@@ -77,23 +77,18 @@ The real execution path is implemented in
 `wengold/verification/manifest_agents.py`. It calls the existing
 `dv_pipeline.run_regression` and `eda_flows.inspect_manifest` functions for
 explicitly selected, project-local manifests of kind `simulation`, `uvm`,
-`rustdv_sim` or `pss`. Each manifest becomes an independent agent. The
+`rustdv_sim`, `pss` or supported SymbiYosys `formal`. Inspection records exact manifest bytes, input hashes, executable path, argument vector, timeout and artifacts. The batch is rechecked before any callback; each run checks again against the reviewed snapshot before launching. Each manifest becomes an independent agent. The
 coordinator records iteration and final results in
 `results/loop-stitch-ledger.jsonl`.
 
 The current real-manifest runner deliberately executes each selected manifest
 once. It does not rerun an unchanged failing test: a future retry must follow a
-reviewed repair or changed input and new provenance fingerprint. Formal
-manifests are not currently routed through this regression runner because a
-formal PASS requires engine-specific proof-status parsing, not just a zero
-process exit code. No RTL repair, formal proof, coverage closure or signoff is
+reviewed repair or changed input and new provenance fingerprint. Formal manifests are routed separately through the proof-aware adapter described below. A nonzero tool exit remains FAIL even if output artifacts are absent. A zero exit missing fresh declared artifacts is INCOMPLETE; changed inputs are inconclusive. No RTL repair, formal proof, coverage closure or signoff is
 implied by a simulation-manifest result.
 
 ## Current implementation boundary
 
-This increment provides a synchronous Python orchestration API, native
-workspace preview controls and unit tests. It does not provide distributed
-workers or claim end-to-end CI validation. Tool execution continues through
+This increment provides a synchronous Python orchestration API and a native worker that runs a reviewed batch off the UI thread. Inspection and preview do not launch tools; each execution consumes a distinct explicit approval, and project switching/close are guarded while the worker is active. It does not provide distributed execution, authenticated signoff or automatic repair application. Tool execution continues through
 WENGOLD's existing adapters.
 
 

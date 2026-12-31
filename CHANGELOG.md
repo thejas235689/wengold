@@ -14,6 +14,258 @@ what the tags are for.
 
 ---
 
+## [0.73.0] — 2026-12-17
+
+### Assumptions a learned result rests on
+
+`wengold learn assumptions` lists the unproven premises this repository knows by
+name, and `--assume` attaches one to a run:
+
+```
+$ wengold learn rl examples/soc_verification --assume GRH
+  learn rl: CONDITIONAL (rests on GRH [UNPROVEN])
+  These numbers are conditional on a premise nobody has proved. Quote them with
+  the premise, or not at all.
+```
+
+### Why GRH is carried and not "added"
+
+The Generalized Riemann Hypothesis is **unproven**. It cannot be a fact inside a
+model — but it is legitimately carried as an assumption in algorithmic number
+theory, where runtime bounds are proved conditionally on it. That is what this
+records: the condition, made mechanical.
+
+Three constraints, in code rather than in prose:
+
+- **An assumption is `UNPROVEN` or `REFUTED`. There is no `PROVED`.**
+  `Assumption.__post_init__` raises on anything else, because an assumption that
+  could be marked proved would stop being one and everything resting on it would
+  silently upgrade from conditional to unconditional.
+- **A result citing one is `CONDITIONAL`, never `VALID`.** Collapsing those two is
+  how a conditional theorem gets quoted as an unconditional one.
+- **Refuting the premise invalidates the result immediately**, and the status is
+  *derived* rather than stored, so it cannot go stale.
+
+This is the RTL kernel's invalidation rule applied to premises: when a thing a
+result rests on falls, the result does not become "probably still fine".
+
+`RH` and `P_NE_NP` are in the table for the same reason. An assumption not in the
+table cannot be cited at all — nothing would check it.
+
+**1249 tests passing** in the non-GUI subset; 13 new.
+
+---
+
+## [0.72.0] — 2026-12-09
+
+### `--falsify` — the other half of conjecture generation
+
+A conjecture generator with no falsifier is a text generator. `--conjectures
+--falsify` now tries to refute every statement it just proposed.
+
+```
+FALSIFICATION — checked 13 case(s): 3 refuted, 2 unrefuted, 0 untestable
+  REFUTED [converse] lem:analytic -> def:zeta exists, but the reverse does not;
+                     3 of 3 edges are one-directional
+
+2 conjecture(s) survived the search. 'No counterexample found' is not 'true':
+it means not refuted by the 13 case(s) searched.
+```
+
+Three verdicts, and the third is the point:
+
+| verdict | meaning |
+| --- | --- |
+| `REFUTED` | a witness was found, and it is returned so the claim can be checked |
+| `NO_COUNTEREXAMPLE_FOUND` | the search ran, found nothing, and reports what it searched |
+| `CANNOT_SEARCH` | no checkable predicate could be derived — untested, not verified |
+
+`NO_COUNTEREXAMPLE_FOUND` is not "true" and the code says so at every level: the
+`Counterexample` carries `scope` and `checked`, a survival over zero cases is
+refused by the tests, and a pattern with no falsifier reports `CANNOT_SEARCH`
+rather than a vacuous pass. This is the same distinction as `proved` vs `unknown`
+in the formal engine.
+
+On the sample corpus every converse conjecture is refuted by the corpus itself —
+correctly, because `defined_by` is one-directional there and the witness says how
+many edges show it.
+
+**1242 tests passing** in the non-GUI subset; 7 new for falsification.
+
+---
+
+## [0.71.0] — 2026-12-09
+
+### `--conjectures` — statements the corpus does not contain
+
+```bash
+wengold mathkg paper.tex --conjectures
+```
+
+```
+CONJECTURES — proposed 5, kept 5, rejected as already in the corpus 0
+  [converse] The converse holds: whatever satisfies the condition of def:zeta
+      from analytic, zeta   converses usually fail; this is a thing to test
+  [substitution] The claim of lem:analytic holds for every n in its domain
+      from analytic, n, s   quantifying is a strictly stronger claim
+
+patterns that fired on nothing: generalisation, transitivity
+These are unproven statements generated from structure, not from mathematics.
+'Not already known' means 'not in the corpus read here' — it does not mean unknown.
+```
+
+Four structural patterns — generalisation, converse, transitivity, substitution —
+each producing statements from named premises.
+
+### The constraints that make it auditable
+
+A machine that emits confident mathematical text is indistinguishable from one
+that knows mathematics, and this one does not know any. So:
+
+- **No model writes a statement.** Every conjecture comes from a named pattern
+  applied to named premises. No pattern, no premise, no output.
+- **`status` is the literal string `CONJECTURE`.** `Conjecture.__post_init__`
+  raises if anything else is passed — there is no code path that produces a
+  proved statement from a pattern.
+- **"Not already known" is scoped to the corpus.** It means "not among the N
+  statements I read", never "unknown to mathematics". Both the CLI and the
+  function docstring say so.
+- **A pattern that fires on nothing is named.** A generator returning an empty
+  list looks identical to one that found nothing interesting.
+
+### One bug found while building it
+
+`already_known` reported "the corpus has no statements" whenever the best match
+shared zero words — conflating "shares nothing with this" and "there is nothing
+to compare against". Those are different facts and are now reported differently.
+
+**1235 tests passing** in the non-GUI subset; 11 new for conjectures.
+
+---
+
+## [0.70.0] — 2026-12-09
+
+### `wengold mathkg` — a knowledge graph of what a paper *says*
+
+```bash
+wengold mathkg papers/*.tex --show --out graph.json
+```
+
+Extracts definitions, theorems, lemmas, equations, citations and symbols from
+LaTeX, Markdown and PDFs, then links them: `refers_to`, `defined_by`,
+`uses_variable`, `cites`.
+
+```
+sources  1   nodes  9   edges  9
+definition 2  equation 1  lemma 1  paper 2  theorem 1  variable 2
+1 unresolved reference(s):
+  sample.tex:thm:main -> lem:missing: no label with that name in this document
+```
+
+### What it refuses to claim
+
+- **A proof environment is not a proof.** It is recorded as `proof present` — the
+  statement had a proof written down. Whether it is *correct* is a different
+  tool's job, and no API here answers it.
+- **A resolved reference is not a true result.** The graph records that §2 cites
+  Lemma 3, not that Lemma 3 holds.
+- **A page with no text layer is counted, not skipped.** A scanned page that
+  contributes nothing is reported with a number, because silence there is
+  indistinguishable from an empty paper.
+
+### Four bugs found while building it
+
+- References were extracted from the *display* text, which has `\ref` stripped
+  first — so every reference appeared resolved and `unresolved_refs` was always 0.
+- "Variables" were every word in the body, so a paper's symbols came out as
+  "the", "for", "function". Now math-mode only, filtered.
+- `var:` nodes were linked but never created — edges into nothing.
+- A 120-page PDF yielding zero nodes said nothing at all. It now says why.
+
+### On the two uploaded standards
+
+`CDC_Standard_v1.0.pdf` and `Functional_Safety_Language_Standard.pdf` both yield
+zero statements — correctly. They contain no occurrences of "Theorem", "Lemma" or
+"Definition"; they are standards, not mathematics. The command says so rather than
+returning an empty graph without comment.
+
+**1224 tests passing** in the non-GUI subset; 15 new for this module.
+
+---
+
+## [0.69.0] — 2026-12-02
+
+### DQN and PPO join the verification-ordering learner
+
+`wengold learn rl` trained one agent: a linear action-value, Q(s,a) = w · φ(s,a).
+That generalises well from few instances but can only express a linear preference —
+it cannot learn "settle a lot, unless this is the expensive one and something cheap
+remains". Two function approximators that can, both on the repository's own
+autograd (no torch):
+
+| | mechanism | action space | status |
+| --- | --- | --- | --- |
+| linear Q-learning | tabular weights over features | discrete | existing |
+| **DQN** | MLP Q-network, replay buffer, target network | discrete | new |
+| **PPO** | clipped surrogate objective, on-policy | discrete here | new |
+
+```bash
+wengold learn rl examples/soc_verification --algo all --episodes 60
+```
+
+### The bug that made PPO inert
+
+The first PPO did not learn at all: untrained and trained scored identically. The
+cause was the policy softmax — the autograd's `softmax` normalises across
+**columns**, and the logits were an N×1 column, so it was a softmax over a single
+element and returned 1.0 for every candidate. The policy was deterministic from
+initialisation and the clip had nothing to clip. It now normalises across the
+candidate set.
+
+### What the numbers actually say
+
+Measured on held-out instances, both agents improve monotonically with training
+and both beat random at 250 episodes. **Neither beats `greedy ratio`**, which is
+already near-optimal for this reward — and the command says so instead of
+recommending its own model.
+
+A second honest finding: at 40 episodes DQN is *worse* than random (21.02 vs
+20.70). An undertrained agent is a real outcome, so the test states its budget
+rather than hiding it.
+
+**The continuous-action column is not exercised.** PPO supports continuous actions
+in general; this environment's action space is "which of these checks to run",
+which is discrete. Claiming otherwise would be a claim with no test behind it.
+
+**1237 + 17 + 8 tests passing**, 35 skipped.
+
+---
+
+## [0.68.4] — 2026-11-24
+
+### The package did not import
+
+`wengold/agent/llm.py` had a backslash inside an f-string expression:
+
+    return f"... model_dir={self.model_dir or \"not configured\"} ..."
+
+That is a SyntaxError on every Python version, so `wengold --version` printed
+nothing and every command died in the import — the whole tool was unusable, and
+nothing in CI caught it because the syntax error is in a module only reached
+through `sv_agents` and `ai_workbench`.
+
+Two more breakages were hiding behind it:
+
+- `tests/test_conform_optional.py` had a duplicated `code = '''` line from a bad
+  edit, so the file did not parse and pytest stopped at collection.
+- `.github/workflows/ci.yml` had a heredoc body at column 1, which ends the YAML
+  block scalar and makes the entire workflow unparseable. Rewritten with `printf`,
+  and the shim verified to still refuse a 3.9 interpreter.
+
+**1252 tests passing**, 35 skipped.
+
+---
+
 ## [0.68.3] — 2026-11-11
 
 ### A simulation could not find its own design file

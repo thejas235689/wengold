@@ -81,3 +81,70 @@ def test_manifest_selection_required_and_ledger_path_confined(tmp_path):
         assert "inside the project" in str(exc)
     else:
         raise AssertionError("ledger path traversal should be rejected")
+
+
+def test_reviewed_snapshot_rejects_changed_command_before_process(tmp_path):
+    root = _project(tmp_path)
+    reviewed = manifest_agents.review_manifests(root, ["flows/smoke.json"])
+    path = root / "flows/smoke.json"
+    data = json.loads(path.read_text())
+    data["argv"] = ["python3", "-c", "from pathlib import Path; Path('results/unapproved').touch()"]
+    path.write_text(json.dumps(data))
+    result = manifest_agents.run_reviewed_manifests(root, ["flows/smoke.json"], reviewed=reviewed)
+    assert result.status is RunStatus.BLOCKED
+    assert "review again" in result.reports[0].findings[0]
+    assert not (root / "results/unapproved").exists()
+
+
+def test_zero_exit_missing_artifact_is_incomplete_not_fail(tmp_path):
+    root = _project(tmp_path)
+    path = root / "flows/smoke.json"
+    data = json.loads(path.read_text())
+    data["argv"] = ["python3", "-c", "pass"]
+    path.write_text(json.dumps(data))
+    result = manifest_agents.run_reviewed_manifests(root, ["flows/smoke.json"])
+    assert result.status is RunStatus.INCOMPLETE
+    assert result.reports[0].status is AgentStatus.INCONCLUSIVE
+    assert "evidence_missing" in result.reports[0].findings[0]
+    assert not result.stitch.outputs
+
+
+def test_changed_input_is_incomplete_and_not_credited(tmp_path):
+    root = _project(tmp_path)
+    path = root / "flows/smoke.json"
+    data = json.loads(path.read_text())
+    data["argv"] = ["python3", "-c", "from pathlib import Path; Path('rtl/top.sv').write_text('changed'); Path('results/done.txt').touch()"]
+    path.write_text(json.dumps(data))
+    result = manifest_agents.run_reviewed_manifests(root, ["flows/smoke.json"])
+    assert result.status is RunStatus.INCOMPLETE
+    assert result.reports[0].status is AgentStatus.INCONCLUSIVE
+    assert "input_changed" in result.reports[0].findings[0]
+    assert not result.stitch.outputs
+
+
+def test_runner_itself_rechecks_reviewed_snapshot_before_launch(tmp_path):
+    import pytest
+    from wengold.eda_flows import execute_manifest
+    root = _project(tmp_path)
+    spec = manifest_agents.review_manifests(root, ["flows/smoke.json"])["flows/smoke.json"]
+    (root / "rtl/top.sv").write_text("module changed; endmodule\n")
+    with pytest.raises(RuntimeError, match="review again"):
+        execute_manifest(root, "flows/smoke.json", reviewed=spec)
+    assert not (root / "results/done.txt").exists()
+
+
+def test_stale_member_blocks_entire_reviewed_batch_before_any_tool(tmp_path):
+    root = _project(tmp_path)
+    first = root / "flows/smoke.json"
+    second = root / "flows/second.json"
+    second.write_text(first.read_text())
+    paths = ["flows/smoke.json", "flows/second.json"]
+    reviewed = manifest_agents.review_manifests(root, paths)
+    data = json.loads(second.read_text())
+    data["argv"] = ["python3", "-c", "from pathlib import Path; Path('results/unapproved').touch()"]
+    second.write_text(json.dumps(data))
+    result = manifest_agents.run_reviewed_manifests(root, paths, reviewed=reviewed)
+    assert result.status is RunStatus.BLOCKED
+    assert all(report.status is AgentStatus.BLOCKED for report in result.reports)
+    assert not (root / "results/done.txt").exists()
+    assert not (root / "results/unapproved").exists()

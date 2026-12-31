@@ -3,7 +3,6 @@
 Runs under QT_QPA_PLATFORM=offscreen without a window manager.
 """
 import os
-import sys
 
 import pytest
 
@@ -12,8 +11,8 @@ pytest.importorskip("PyQt6")
 
 
 @pytest.fixture()
-def native_window(tmp_path):
-    from PyQt6 import QtWidgets
+def native_window(tmp_path, desktop_qapplication):
+    from PyQt6 import QtCore
     from wengold.desktop import build_state
     from wengold.native import build_window
 
@@ -21,11 +20,14 @@ def native_window(tmp_path):
     (root / "rtl").mkdir()
     (root / "rtl" / "module.sv").write_text(
         "module module_a(input logic a, output logic q);\nassign q = a;\nendmodule\n")
-    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
+    app = desktop_qapplication
     window = build_window(build_state(str(root)))
     yield root, app, window
     window.close()
     window.workspace.jobs.shutdown()
+    window.deleteLater()
+    app.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
+    app.processEvents()
 
 
 def test_full_native_workspace_tabs_exist(native_window):
@@ -109,7 +111,8 @@ def test_native_local_ai_panel_contains_discipline_and_validation_controls(nativ
     panel = tabs.aiPage
     for name in ("aiBackend", "aiEndpoint", "aiModel", "aiConnect",
                  "aiTestInference", "aiDiscipline", "aiTask", "aiGenerate",
-                 "aiCheckRtl", "aiCheckSatya", "aiSatyaUvm", "aiRustDv",
+                 "aiCheckRtl", "aiCheckSatya", "aiSatyaUvm", "aiSatyaModel",
+                 "aiSatyaOperation", "aiSatyaBackend", "aiSatyaRun", "aiRustDv",
                  "aiArtifactPreview", "aiEvidence", "aiEdaManifest",
                  "aiInspectEdaFlow", "aiRunEdaFlow", "aiRagManifest", "aiRagPreview"):
         assert panel.findChild(QtWidgets.QWidget, name), name
@@ -483,62 +486,15 @@ def test_native_sv_agent_roles_keep_separate_results(native_window, monkeypatch)
     assert calls == ["formal", "debug", "spec"]
 
 
-def test_native_loop_stitch_preview_is_available_and_explicit(native_window):
-    import json
-    from PyQt6.QtWidgets import QPushButton, QSpinBox
-
-    _root, _app, window = native_window
-    tab = window.workspace
-    run = tab.findChild(QPushButton, "runLoopStitchPreview")
-    iterations = tab.findChild(QSpinBox, "loopStitchMaxIterations")
-    assert run is not None
-    assert iterations is not None
-    assert iterations.value() == 3
-
-    run.click()
-    payload = json.loads(tab.loopStitchViewer.toPlainText())
-    assert payload["mode"] == "read_only_plan_preview"
-    assert payload["status"] == "pass"
-    assert payload["iterations"] == 1
-    assert payload["verification_claim"].startswith("No RTL simulation")
-
-
-def test_native_agents_expose_reviewed_manifest_loop_stitch_controls(native_window):
-    from PyQt6.QtWidgets import QLineEdit, QPushButton
-    _root, _app, window = native_window
-    tab = window.workspace
-    manifest_input = tab.findChild(QLineEdit, "loopStitchManifestList")
-    run = tab.findChild(QPushButton, "runLoopStitchManifests")
-    assert manifest_input is not None
-    assert run is not None
-    manifest_input.setText("flows/simulation.json")
-    assert manifest_input.text() == "flows/simulation.json"
-
-
-def test_native_agents_expose_formal_and_repair_review_controls(native_window):
-    from PyQt6.QtWidgets import QComboBox, QLineEdit, QPlainTextEdit, QPushButton
-    _root, _app, window = native_window
-    tab = window.workspace
-    assert tab.findChild(QLineEdit, "loopStitchRepairRtl") is not None
-    assert tab.findChild(QPlainTextEdit, "loopStitchRepairEvidence") is not None
-    assert tab.findChild(QComboBox, "loopStitchRepairCategory") is not None
-    assert tab.findChild(QPushButton, "createLoopStitchRepairProposal") is not None
-    approval = tab.findChild(QPushButton, "approveLoopStitchRepairCandidate")
-    assert approval is not None
-    assert not approval.isEnabled()
-
-
-@pytest.mark.parametrize("prefix", ["ai", "dv", "waveAi"])
-def test_kimi_k3_preset_selects_local_cli_backend(native_window, prefix):
-    from PyQt6 import QtWidgets
-
-    _, _, window = native_window
-    get = lambda kind, name: window.findChild(kind, prefix + name)
-    backend = get(QtWidgets.QComboBox, "Backend")
-    endpoint = get(QtWidgets.QLineEdit, "Endpoint")
-    model = get(QtWidgets.QComboBox if prefix == "ai" else QtWidgets.QLineEdit, "Model")
-    select_model = model.currentText if prefix == "ai" else model.text
-    get(QtWidgets.QPushButton, "KimiK3Preset").click()
-    assert backend.currentText() == "kimi-k3-cli"
-    assert endpoint.text() == ""
-    assert select_model() == "kimi-k3-in-c"
+def test_loop_stitch_controls_and_busy_workspace_guard(native_window):
+    root, app, window = native_window
+    panel = window.workspace.loopStitchPanel
+    assert panel.inspectButton.isEnabled()
+    assert not panel.runButton.isEnabled()
+    assert not panel.approveButton.isEnabled()
+    panel.loopState["busy"] = True
+    try:
+        assert "Loop & Stitch" in window._active_operations()
+    finally:
+        panel.loopState["busy"] = False
+    assert "Loop & Stitch" not in window._active_operations()
