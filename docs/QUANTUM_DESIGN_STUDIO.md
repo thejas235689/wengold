@@ -197,3 +197,48 @@ channels and DELAY are rejected. Cirq and QuEST provider-shot tracing are not
 implemented. `build_measurement_trajectories` provides bounded batches of at
 most 128 independently seeded shots with an aggregate snapshot/work budget.
 No hardware or noisy trajectory claims.
+
+### Bounded verified optimization assistant (developer API)
+
+```python
+from quantum.backends import create_backend
+from quantum.service.optimization import optimize_unitary
+from quantum.core.circuit_ir import Circuit, Operation
+
+circuit = Circuit("example", 2, (
+    Operation("h1", "H", (0,)),
+    Operation("h2", "H", (0,)),
+    Operation("cx", "CX", (1,), (0,)),
+))
+result = optimize_unitary(circuit, create_backend("qiskit"))
+print(result.removed_operation_ids)
+print(result.evidence)
+print(result.before, result.after)
+```
+
+The deterministic assistant proposes removing unannotated identities and
+adjacent inverse pairs (including self-inverse gates and S/SDG, T/TDG).
+It preserves barriers, annotated gates and retained operation IDs. The
+returned candidate includes numerical full-unitary comparison evidence
+over **all** computational basis inputs (up to 4 qubits and 128 original
+gates). Both matrices must be unitary and agree up to one common global
+phase; permitting independent phases per basis output would miss a
+relative-phase bug. An unavailable backend, unsupported gate, incompatible
+candidate or nonunitary/timing operation raises instead of returning an
+unverified candidate. The original circuit is unchanged.
+`compare_circuit_unitaries` can also check a separately proposed candidate.
+
+Resource estimates report IR operation count, unitary gate count, multi-qubit
+gate count, logical layers respecting operand dependencies (barriers count as
+layers), and raw complex128 statevector/matrix payload bytes. These are
+algorithmic estimates, **not** peak provider memory, routing, physical timing,
+hardware cost or calibrated device performance. The actual provider dependency
+discovery status is explicitly unverified until the backend smoke runs.
+QuEST GPU/MPI and hardware execution remain unsupported.
+
+This is a bounded developer API, not an LLM agent, an interactive desktop
+optimization button, symbolic formal proof, noisy circuit optimizer or
+hardware validation. Regression includes actual Qiskit, Cirq and QuEST CPU
+full-matrix positives, relative-phase and deliberately invalid optimization
+negatives, independent analytic inverse phase gates (SDG/TDG), explicit
+resource calculations and unsupported/malformed-result refusal.
