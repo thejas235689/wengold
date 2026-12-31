@@ -24,7 +24,7 @@ def main(argv=None):
         def closeEvent(self, event):
             if self.centralWidget().has_running_jobs():
                 QtWidgets.QMessageBox.warning(
-                    self, "Quantum job running", "Wait for the quantum job before closing.")
+                    self, "Quantum job running", "Cancel the local quantum job or wait until it finishes before closing.")
                 event.ignore()
                 return
             super().closeEvent(event)

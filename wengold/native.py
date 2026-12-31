@@ -597,7 +597,8 @@ def build_window(state: dict):
                 QtWidgets.QMessageBox.warning(
                     self, "Project is busy",
                     "Cannot switch projects while these jobs are running: "
-                    + ", ".join(active) + ". Finish the jobs first.")
+                    + ", ".join(active) + ". Finish the jobs first."
+                    + (" You can cancel a local job in Quantum Studio." if "Quantum Studio" in active else ""))
                 return
             if self.workspace.editorDirty():
                 decision = QtWidgets.QMessageBox.question(
@@ -708,7 +709,8 @@ def build_window(state: dict):
                 QtWidgets.QMessageBox.warning(
                     self, "Verification job running",
                     "Finish the active job before closing WENGOLD: "
-                    + ", ".join(active) + ".")
+                    + ", ".join(active) + "."
+                    + (" You can cancel a local job in Quantum Studio." if "Quantum Studio" in active else ""))
                 event.ignore()
                 return
             if self.workspace.editorDirty():
